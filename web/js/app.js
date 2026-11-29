@@ -2066,7 +2066,11 @@ document.addEventListener('change', e => {
 });
 document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => go(b.dataset.page === 'you' ? (['stats', 'people', 'stories'].includes(UI.youPage) ? UI.youPage : 'stats') : b.dataset.page));
 $('#sheetClose').onclick = closeAll; $('#sheetBack').onclick = closeSheet;
-$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeAll(); });
+// close when tapping the dark area outside the sheet, but only if the press also started there,
+// so dragging to select text and letting go outside the sheet doesn't close it
+let sheetDownOutside = false;
+$('#sheet').addEventListener('pointerdown', e => { sheetDownOutside = e.target.id === 'sheet'; });
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' && sheetDownOutside) closeAll(); sheetDownOutside = false; });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#wrapped').classList.contains('hidden')) $('#wrapped').classList.add('hidden'); else closeSheet(); } });
 
 boot();
