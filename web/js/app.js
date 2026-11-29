@@ -417,19 +417,31 @@ function dayNight(arg) {
   const guess = st ? st.place : ((X().legsByTrip.get(id) || []).filter(l => l.date === d).map(l => l.to_place).filter(Boolean).pop() || '');
   openSheet(`Night of ${niceDate(d)}`, `${datalists()}<form id="nightF">
     ${field({ k: 'place', label: 'Where you slept', value: guess, list: 'placesList', hint: placeHint })}
-    <div class="two">${field({ k: 'nights', label: 'Nights in a row', type: 'number', value: 1 })}${field({ k: 'transit', label: 'Layover', type: 'check', text: 'In transit (never left the airport)', value: !!(st && st.in_transit) })}</div>
-    <p class="tiny muted">Setting more than one night also changes the nights after this one. Stays on either side in the same place are joined into one.</p>
+    ${field({ k: 'transit', label: 'Layover', type: 'check', text: 'In transit (never left the airport)', value: !!(st && st.in_transit) })}
+    <p class="tiny muted">You stay here every night until the next day you travel somewhere else. Stays on either side in the same place are joined into one.</p>
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${st ? `<button type="button" class="btn danger" id="nightClear">Not on the trip this night</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#nightF');
     const go = place => submit(async () => {
-      const n = Math.max(1, Math.min(60, Math.round(num(f.querySelector('[name=nights]').value) || 1)));
       if (place != null) { place = await placeFor(place); if (!place) throw new Error('Pick a place.'); }
+      // a layover is one night; clearing a night clears just that one; otherwise run until the next travel somewhere else
+      const n = place == null || f.querySelector('[name=transit]').checked ? 1 : nightsUntilNext(id, d, place);
       await setNights(id, d, n, place, f.querySelector('[name=transit]').checked);
       toast('Saved'); closeSheet(); refresh();
     });
     f.onsubmit = e => { e.preventDefault(); go(f.querySelector('[name=place]').value.trim()); };
     const c = body.querySelector('#nightClear'); if (c) c.onclick = () => go(null);
   });
+}
+// How many nights a stay at `place` from day d runs by default: until the next day you travel on and end up
+// somewhere else (a day trip out and back doesn't count), or a night already logged somewhere else, or the trip's end.
+function nightsUntilNext(id, d, place) {
+  const ends = [];
+  const days = groupBy(orderLegs(X().legsByTrip.get(id) || []).filter(l => isDate(l.date) && l.date > d), l => l.date);
+  [...days.keys()].sort().some(day => { const dl = days.get(day), end = dl[dl.length - 1].to_place; if (end && !samePlace(end, place)) { ends.push(day); return true; } return false; });
+  (X().staysByTrip.get(id) || []).filter(st => st.arrive > d && has(st, S.focus) && !samePlace(st.place, place)).forEach(st => ends.push(st.arrive));
+  const r = tripRange(id); if (r && r[1] > d) ends.push(r[1]);
+  const end = ends.sort()[0];
+  return end ? Math.max(1, Math.min(90, daysBetween(d, end))) : 1;
 }
 // Make nights d .. d+n-1 be `place` (or nobody's stay when place is null): trims or splits the stays that overlap,
 // then joins the new nights onto a matching stay right before or after.
@@ -550,7 +562,8 @@ function nextStop(id, prefill = {}) {
     ${field({ k: 'to', label: 'Where to', value: prefill.to || '', list: 'placesList', hint: `From ${esc(from || '?')}. ${placeHint}` })}
     <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
     <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}</div>
-    ${field({ k: 'nights', label: 'Nights there', type: 'number', value: prefill.nights != null ? prefill.nights : 1, hint: '0 if you passed through or came home' })}
+    ${field({ k: 'pass', label: 'Overnight', type: 'check', text: "Didn't stay the night (passed through)", value: prefill.nights === 0 })}
+    <p class="tiny muted">You'll stay there every night until the next day you travel somewhere else. Coming home adds no nights.</p>
     <button class="btn" style="width:100%;margin-top:16px">Add stop</button></form>`, body => {
     const f = body.querySelector('#stopF'), g = n => f.querySelector(`[name="${n}"]`);
     let picked = !!prefill.mode;
@@ -568,8 +581,11 @@ function nextStop(id, prefill = {}) {
       const ap = c => c && X().airport[c] && parseLL(X().airport[c].latlong), A = ap(fa) || X().ll[from], B = ap(ta) || X().ll[to];
       const leg = { id: newId(), trip_id: id, mode: r.mode, date: r.date, from_place: from, to_place: to, from_airport: fa, to_airport: ta, people: [], date_confidence: 'Exact',
         miles: A && B ? Math.round(hav(A, B) * (r.mode === 'Flight' ? 1 : 1.25)) : null, ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}) };
+      // the last place you stayed now runs right up to this travel day
+      const ls = tripStops(id).last.stay;
+      if (ls && ls.leave < r.date && samePlace(ls.place, from) && !samePlace(from, homeOn(r.date))) await setNights(id, ls.leave, daysBetween(ls.leave, r.date), ls.place, !!ls.in_transit);
       await save('legs', leg);
-      const n = Math.max(0, Math.min(90, Math.round(num(r.nights))));
+      const n = r.pass || samePlace(to, homeOn(r.date)) ? 0 : nightsUntilNext(id, r.date, to);
       if (n) await setNights(id, r.date, n, to, false);
       toast(n ? `Added ${to.split(',')[0]}, ${n} night${n === 1 ? '' : 's'}` : `Added ${to.split(',')[0]}`); closeSheet(); refresh();
     }); };
