@@ -96,7 +96,7 @@ function after(root) { hydrateImages(root); fillStamps(root); root.querySelector
 function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage(); }
 function renderWho() {
   const fam = X().family;
-  $('#whoBar').innerHTML = fam.length > 1 ? fam.map(p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}</button>`).join('') : '';
+  $('#whoBar').innerHTML = fam.length > 1 ? fam.map(p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}<span class="who-n">${esc(String(p.name || '').split(' ')[0])}</span></button>`).join('') : '';
   hydrateImages($('#whoBar'));
 }
 
@@ -895,7 +895,7 @@ function storyForm({ id, trip, prefill } = {}) {
       rec.id = id || newId(); if (!id) rec.author = S.me ? S.me.id : null;
       await save('stories', rec);
       const files = body.querySelector('#storyPhotos').files;
-      if (files.length) await uploadPhotos(files, { story_id: rec.id, trip_id: rec.trip_id, leg_id: rec.leg_id, stay_id: rec.stay_id, place: rec.place, date: rec.date, people: rec.people });
+      if (files.length) await uploadPhotos(files, { story_id: rec.id, trip_id: rec.trip_id, leg_id: rec.leg_id, stay_id: rec.stay_id, place: rec.place, date: rec.date, people: [] });
       toast('Story saved'); closeSheet(); refresh();
     }); };
   });
@@ -925,14 +925,32 @@ function pickFiles(multiple, cb, accept = 'image/*') {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = accept; inp.multiple = multiple;
   inp.onchange = () => inp.files.length && submit(() => cb(inp.files)); inp.click();
 }
+// Who's in a photo: the people you pointed out, if any; otherwise whoever was on the trip that day
+// (their night or travel that day, else the whole trip). Photos never need tagging one by one.
+const isPersonId = id => X().person[id] && P0(id).kind !== 'group';
+function photoDayWho(p) {
+  if (!p.trip_id) return [];
+  const d = p.date, legs = (X().legsByTrip.get(p.trip_id) || []).filter(l => l.date === d || l.id === p.leg_id);
+  const stays = (X().staysByTrip.get(p.trip_id) || []).filter(st => st.id === p.stay_id || (isDate(d) && st.arrive <= d && d < st.leave));
+  const who = uniq(legs.concat(stays).flatMap(r => r.people || [])).filter(isPersonId);
+  return who.length ? who : tripWho(p.trip_id).filter(isPersonId);
+}
+const photoTags = p => (p.people || []).filter(isPersonId);
+const photoWho = p => photoTags(p).length ? photoTags(p) : photoDayWho(p);
 function photoViewer(id) {
   const p = D().photos.find(x => x.id === id); if (!p) return;
   const t = X().trip[p.trip_id];
   openSheet(p.caption || 'Photo', `${img(p.path, '', 'style="width:100%;border-radius:12px"')}<p class="small muted">${niceDate(p.date)}${t ? ' · ' + esc(t.name) : ''}${p.place ? ' · ' + esc(p.place) : ''}</p>
-    <form id="capF">${datalists()}${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="two">${field({ k: 'place', label: 'Where', value: p.place, list: 'placesList' })}${field({ k: 'date', label: 'Day', type: 'date', value: p.date })}</div><div class="row" style="margin-top:12px"><button class="btn grow">Save caption</button><button type="button" class="btn danger" data-click="deletePhoto" data-arg="${esc(id)}">Delete</button></div></form>`,
+    ${photoWho(p).length ? `<div class="row" style="gap:6px;margin:4px 0 8px">${faces(photoWho(p), 26)}<span class="small muted">${photoTags(p).length ? 'In this photo: ' : 'There that day: '}${esc(photoWho(p).map(i => P0(i).name).join(', '))}</span></div>` : ''}
+    <form id="capF">${datalists()}${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="two">${field({ k: 'place', label: 'Where', value: p.place, list: 'placesList' })}${field({ k: 'date', label: 'Day', type: 'date', value: p.date })}</div>
+      <details style="margin-top:10px" ${photoTags(p).length ? 'open' : ''}><summary class="small">Point someone out <span class="muted">(optional)</span></summary>
+        <div class="tiny muted" style="margin:4px 0">Leave these empty and the photo shows everyone who was there that day. Tick people only to say who's in this one.</div>
+        <div class="pick" id="photoPick">${uniq(photoDayWho(p).concat(photoTags(p), tripWho(p.trip_id || '')).filter(isPersonId)).map(i => pickChip(i, photoTags(p).includes(i))).join('') || '<span class="tiny muted">No one is on this trip yet.</span>'}</div></details>
+      <div class="row" style="margin-top:12px"><button class="btn grow">Save</button><button type="button" class="btn danger" data-click="deletePhoto" data-arg="${esc(id)}">Delete</button></div></form>`,
     body => body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { const f = e.target, place = f.place.value.trim();
       if (place && !X().place[place]) throw new Error('Pick a place from the list, or add it under Places first.');
-      await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null }); closeSheet(); refresh(); }); });
+      const tags = [...f.querySelectorAll('#photoPick input[name=people]:checked')].map(i => i.value);
+      await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null, people: tags }); closeSheet(); refresh(); }); });
 }
 
 // ------------------------------------------------------------------ I'm here
@@ -2016,7 +2034,7 @@ const ACTIONS = {
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
-    pickFiles(true, files => uploadPhotos(files, { trip_id: id, date: d, place, stay_id: st && st.trip_id === id && st.place === place ? st.id : null, people: tripWho(id).length ? tripWho(id) : [S.focus] }).then(() => { refresh(); dayByDay(id); })); },
+    pickFiles(true, files => uploadPhotos(files, { trip_id: id, date: d, place, stay_id: st && st.trip_id === id && st.place === place ? st.id : null, people: [] }).then(() => { refresh(); dayByDay(id); })); },
   nextStop: a => nextStop(a), backHome: a => { const { last } = tripStops(a); nextStop(a, { to: homeOn(last.date), nights: 0, title: 'Back home' }); },
   fillGap: a => { const [id, from, to, d] = a.split('|'); nextStop(id, { from, to, date: d || null, nights: 0, title: 'Fill the gap' }); },
   moveLeg: a => submit(() => moveLeg(a)), dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
@@ -2031,7 +2049,7 @@ const ACTIONS = {
     if (cb) cb.checked = true; else $('#memberPick').insertAdjacentHTML('beforeend', `<label>${avatar(p, 24)}<input type="checkbox" name="members" value="${esc(p.id)}" checked>${esc(p.name)}</label>`);
     inp.value = '';
   }), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus),
-  addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current || {}).id || null, people: [S.focus] }).then(refresh)),
+  addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current || {}).id || null, people: [] }).then(refresh)),
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
   mapTrip: a => { closeAll(); mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },

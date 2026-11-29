@@ -38,8 +38,11 @@ a { color: var(--accent); }
 .brand { border: 0; background: none; padding: 0; cursor: pointer; font: 700 19px/1 var(--serif); letter-spacing: .2px; white-space: nowrap; }
 @media (max-width: 420px) { .brand span { display: none; } }
 .who { display: flex; gap: 4px; overflow-x: auto; max-width: 60vw; }
-.who button { border: 2px solid transparent; border-radius: 50%; padding: 0; background: none; cursor: pointer; }
-.who button.on { border-color: var(--gold); }
+.who button { border: 0; padding: 0 1px; background: none; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 1px; color: inherit; }
+.who button .av { border: 2px solid transparent; box-sizing: content-box; }
+.who button.on .av { border-color: var(--gold); }
+.who-n { font-size: 9px; line-height: 1.1; max-width: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+.who button.on .who-n { font-weight: 700; opacity: 1; }
 main { max-width: 900px; margin: 0 auto; padding: 12px 16px 130px; }
 .page { display: none; } .page.on { display: block; animation: fade .25s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
