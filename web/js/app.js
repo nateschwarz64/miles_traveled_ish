@@ -582,7 +582,6 @@ function legForm({ id, trip, prefill, title } = {}) {
     ${peoplePicker(l.people)}
     <div class="two">${field({ k: 'name', label: 'Name', value: l.name, ph: 'DEN → LGW' })}${field({ k: 'flight_no', label: 'Flight number', value: l.flight_no, ph: 'UA 123' })}</div>
     <div class="two">${field({ k: 'class', label: 'Class', type: 'select', options: ['', 'Economy', 'Premium', 'Business', 'First'], value: l.class })}${field({ k: 'cost', label: 'Cost ($)', type: 'number', value: l.cost })}</div>
-    ${field({ k: 'same_day', label: 'Day trip', type: 'check', text: 'Came back the same day (doesn\'t change where you slept)', value: l.same_day })}
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: l.notes })}
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn ghost" data-click="returnLeg" data-arg="${esc(id)}">⇄ Return</button><button type="button" class="btn danger" data-click="deleteLeg" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#legF'), g = n => f.querySelector(`[name="${n}"]`);
