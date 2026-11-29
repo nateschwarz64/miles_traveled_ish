@@ -5,7 +5,7 @@ export const TABLES = ['people','homes','countries','places','airports','trips',
 // tables added by later SQL updates: the app still loads before they exist, and says which update to run
 export const OPTIONAL = { summits: 15, app_settings: 16 };
 // the newest SQL update this version of the app needs (each update file records its number in app_settings)
-export const NEEDS_UPDATE = 16;
+export const NEEDS_UPDATE = 17;
 export const KEY = { places: 'place', airports: 'code', countries: 'country' };
 const keyOf = t => KEY[t] || 'id';
 
@@ -88,7 +88,7 @@ function needTable(t) { if ((S.missing || []).includes(t)) throw new Error(`Run 
 export async function save(table, row) {
   needTable(table);
   const before = tripsOf(table, [row]);
-  const saved = await db.upsert(table, row);
+  const saved = await db.upsert(table, ownList(table, row));
   const k = keyOf(table), list = S.D[table], i = list.findIndex(r => r[k] === saved[k]);
   if (i >= 0) list[i] = saved; else list.push(saved);
   derive();
@@ -98,6 +98,7 @@ export async function save(table, row) {
 export async function saveMany(table, rows) {
   needTable(table);
   const before = tripsOf(table, rows);
+  rows = rows.map(r => ownList(table, r));
   await db.upsertMany(table, rows);
   const k = keyOf(table);
   rows.forEach(row => { const i = S.D[table].findIndex(r => r[k] === row[k]); if (i >= 0) S.D[table][i] = Object.assign(S.D[table][i], row); else S.D[table].push(row); });
@@ -173,6 +174,7 @@ export function derive() {
   X.stateOf = p => (X.place[p] || {}).state || '';
   X.family = D.people.filter(p => p.kind === 'family');
   S.X = X;
+  ['legs', 'stays', 'summits'].forEach(t => (D[t] || []).forEach(bindPeople));
   S.cache = {};
   const email = S.email && S.email.toLowerCase();
   S.me = D.people.find(p => p.email && p.email.toLowerCase() === email) || X.family[0] || D.people[0] || null;
@@ -215,6 +217,33 @@ export function orderLegs(legs) {
 }
 export const tripMiles = id => sum(S.X.legsByTrip.get(id) || [], l => l.miles);
 export const has = (row, pid) => (row.people || []).includes(pid);
+
+// Who went is kept on the trip. A flight, drive, night or summit only keeps its own list when it differs
+// (someone flew home early); an empty list means "same as the trip". Reading row.people always gives the
+// real list; row.ownPeople is what's stored. Groups (like WR Team) are labels on the trip, never on rows.
+const isGroupId = id => (S.X.person[id] || {}).kind === 'group';
+export const tripWho = id => ((S.X.trip[id] || {}).people || []).filter(p => !isGroupId(p));
+function bindPeople(r) {
+  const d = Object.getOwnPropertyDescriptor(r, 'people');
+  if (d && d.get) return;
+  const own = (d && Array.isArray(d.value) ? d.value : []).slice();
+  Object.defineProperty(r, 'ownPeople', { value: own, enumerable: false, configurable: true, writable: true });
+  Object.defineProperty(r, 'people', { enumerable: false, configurable: true,
+    get() { return r.ownPeople.length || !r.trip_id ? r.ownPeople : tripWho(r.trip_id); },
+    set(v) { r.ownPeople = Array.isArray(v) ? v.slice() : []; } });
+}
+// before saving a row: drop group ids, and store nothing when the list is the trip's
+function ownList(table, row) {
+  if (!DATED[table] || !Object.getOwnPropertyDescriptor(row, 'people') || !Array.isArray(row.people)) return row;
+  const out = Object.assign({}, row), list = uniq(row.people.filter(p => !isGroupId(p))), tw = tripWho(row.trip_id);
+  out.people = tw.length && list.length === tw.length && list.every(p => tw.includes(p)) ? [] : list;
+  return out;
+}
+// rows as plain data (for backups): each row's own list, as stored
+export function plainData() {
+  const out = {}; Object.keys(S.D).forEach(t => out[t] = DATED[t] ? S.D[t].map(r => Object.assign({}, r, { people: r.ownPeople || r.people || [] })) : S.D[t]);
+  return out;
+}
 
 // Everything about one person's travel, cached until the data changes.
 export function person(pid) {

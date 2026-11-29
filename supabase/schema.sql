@@ -50,6 +50,8 @@ create table if not exists trips (
   trip_type text, status text default 'Done',
   organization text, notes text, map_group text,
   other_cost numeric, photo text,
+  people text[] default '{}',                   -- who went (rows below only list people when they differ)
+  groups text[] default '{}',                   -- group labels, like WR Team
   created_at timestamptz default now()
 );
 
@@ -171,7 +173,7 @@ create table if not exists routes (
 
 -- Each data update records its number here, so the app can say which update to run next.
 create table if not exists app_settings (key text primary key, value text);
-insert into app_settings (key, value) values ('schema_version', '16') on conflict do nothing;
+insert into app_settings (key, value) values ('schema_version', '17') on conflict do nothing;
 
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.
