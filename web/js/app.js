@@ -695,7 +695,7 @@ function tripForm(id, prefill) {
     <form id="tripF">${field({ k: 'name', label: 'Trip name', value: t.name, ph: 'Spring break in Morocco' })}
     ${field({ k: 'place', label: 'Main place', value: t.place, list: 'placesList', hint: placeHint })}
     <div class="two">${field({ k: 'start_date', label: 'Start', type: 'date', value: t.start_date })}${field({ k: 'end_date', label: 'End', type: 'date', value: t.end_date })}</div>
-    ${!isNew && contentRange(id) ? '<p class="tiny muted" style="margin:3px 0 0">These follow the trip\'s flights, drives, nights and summits, and update by themselves when those change.</p>' : ''}
+    ${!isNew && contentRange(id) ? '<p class="tiny muted" style="margin:3px 0 0">These follow the trip\'s flights, drives, nights and summits. Change them here and everything in the trip moves to fit.</p>' : ''}
     <div class="two">${field({ k: 'trip_type', label: 'Type', type: 'select', options: [''].concat(TRIP_TYPES), value: t.trip_type })}${field({ k: 'status', label: 'Status', type: 'select', options: ['Planned', 'Done'], value: t.status || 'Done' })}</div>
     <div class="two">${field({ k: 'organization', label: 'Organization', value: t.organization, list: 'orgList' })}${field({ k: 'other_cost', label: 'Other cost ($)', type: 'number', value: t.other_cost })}</div>
     ${field({ k: 'date_confidence', label: 'Dates are', type: 'select', options: SURE, value: t.date_confidence || 'Exact' })}
@@ -724,15 +724,35 @@ function tripForm(id, prefill) {
       } else {
         const before = new Set(tripPeople(id).filter(p => !isGroup(p))), now = new Set(rec.people), add = [...now].filter(p => !before.has(p)), drop = [...before].filter(p => !now.has(p));
         rec.id = id; await save('trips', rec);
+        const moved = isDate(rec.start_date) && isDate(rec.end_date) ? await fitTripContent(id, rec.start_date, rec.end_date) : 0;
         // rows that follow the trip change by themselves; the few with their own list (someone left early) get the same change
         if (add.length || drop.length) for (const t of ['legs', 'stays', 'summits']) {
           const rows = ((t === 'legs' ? X().legsByTrip : t === 'stays' ? X().staysByTrip : X().summitsByTrip).get(id) || []).filter(r => (r.ownPeople || []).length);
           if (rows.length) await saveMany(t, rows.map(r => ({ id: r.id, trip_id: r.trip_id, people: uniq(r.ownPeople.filter(p => !drop.includes(p)).concat(add)) })));
         }
-        toast('Saved'); closeSheet(); refresh();
+        toast(moved ? `Saved. ${moved} thing${moved === 1 ? '' : 's'} in the trip moved to fit the new dates` : 'Saved'); closeSheet(); refresh();
       }
     }); };
   });
+}
+// New trip dates: move what's in the trip so it fits them. Each date keeps its place from the nearer end
+// (things near the start move with the start, things near the end move with the end), then anything still
+// outside is pulled inside. A night squeezed to nothing is removed. Returns how many things moved.
+async function fitTripContent(id, a, b) {
+  const r = contentRange(id); if (!r || (r[0] >= a && r[1] <= b)) return 0;
+  const [oa, ob] = r, clamp = d => d < a ? a : d > b ? b : d;
+  const map = d => { if (!isDate(d)) return d; const fromEnd = ob !== oa && daysBetween(d, ob) < daysBetween(oa, d); return clamp(fromEnd ? addDays(b, daysBetween(ob, d)) : addDays(a, daysBetween(oa, d))); };
+  const legs = (X().legsByTrip.get(id) || []).map(l => ({ l, d: map(l.date), e: map(l.end_date) })).filter(x => x.d !== x.l.date || x.e !== x.l.end_date);
+  const stays = (X().staysByTrip.get(id) || []).map(st => ({ st, ar: map(st.arrive), lv: map(st.leave) })).filter(x => x.ar !== x.st.arrive || x.lv !== x.st.leave);
+  const sums = (X().summitsByTrip.get(id) || []).map(x => ({ x, d: map(x.date) })).filter(y => y.d !== y.x.date);
+  const pics = (X().photosByTrip.get(id) || []).map(ph => ({ ph, d: map(ph.date) })).filter(y => y.d !== y.ph.date);
+  if (legs.length) await saveMany('legs', legs.map(x => ({ id: x.l.id, trip_id: id, mode: x.l.mode, date: x.d, end_date: x.e || null })));
+  const gone = stays.filter(x => x.lv <= x.ar), keep = stays.filter(x => x.lv > x.ar);
+  for (const x of gone) await remove('stays', x.st.id);
+  if (keep.length) await saveMany('stays', keep.map(x => ({ id: x.st.id, trip_id: id, place: x.st.place, arrive: x.ar, leave: x.lv })));
+  if (sums.length) await saveMany('summits', sums.map(y => ({ id: y.x.id, trip_id: id, peak: y.x.peak, date: y.d })));
+  for (const y of pics) await save('photos', { id: y.ph.id, path: y.ph.path, date: y.d });
+  return legs.length + stays.length + sums.length;
 }
 function readRow(r) { const o = {}; r.querySelectorAll('[data-k]').forEach(el => o[el.dataset.k] = el.value.trim()); return o; }
 const legRowHtml = () => `<div class="leg-row"><select data-k="mode"><option>Flight</option><option>Car</option><option>Train</option><option>Bus</option><option>Boat</option><option>Hike</option></select>
