@@ -5,7 +5,7 @@ export const TABLES = ['people','homes','countries','places','airports','trips',
 // tables added by later SQL updates: the app still loads before they exist, and says which update to run
 export const OPTIONAL = { summits: 15, app_settings: 16 };
 // the newest SQL update this version of the app needs (each update file records its number in app_settings)
-export const NEEDS_UPDATE = 19;
+export const NEEDS_UPDATE = 20;
 export const KEY = { places: 'place', airports: 'code', countries: 'country' };
 const keyOf = t => KEY[t] || 'id';
 
@@ -198,7 +198,10 @@ export function orderLegs(legs) {
   const days = groupBy(dated, l => l.date), out = [];
   let cur = null;
   [...days.keys()].sort().forEach(d => {
-    const rem = days.get(d).slice().sort(byId).map(l => ({ l, e: legEnds(l) }));
+    const today = days.get(d);
+    // an order you set (↑↓ on the trip's route) wins over the guess
+    if (today.length > 1 && today.every(l => l.seq != null)) { const o = today.slice().sort((a, b) => a.seq - b.seq); out.push(...o); const e = legEnds(o[o.length - 1])[1]; if (e) cur = e; return; }
+    const rem = today.slice().sort(byId).map(l => ({ l, e: legEnds(l) }));
     if (!cur) { // first day: start with a leg that nothing else that day leads into
       const s = rem.find(x => x.e[0] && !rem.some(y => y !== x && y.e[1] && hav(y.e[1], x.e[0]) < 30 && !(y.e[0] && hav(y.e[0], y.e[1]) < 1)));
       cur = (s || rem[0]).e[0] || null;
