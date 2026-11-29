@@ -1,0 +1,147 @@
+// Drives along real roads. Car and bus legs ask the free OSRM router for the most likely road route between
+// their two ends, once, and keep it in the Supabase "routes" table (keyed by the rounded ends, so editing a
+// leg's places fetches a fresh route and legs with the same ends share one). Until a route arrives, or when
+// there is none (across water, a far-fetched detour, the router is down), the leg stays a straight line.
+import { hav } from './util.js';
+
+const ROAD_MODES = new Set(['Car', 'Bus']);
+const ROUTERS = ['https://router.project-osrm.org/route/v1/driving/', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'];
+const GAP_MS = 1100;            // the public routers ask for no more than one request a second
+const MAX_DETOUR = 3;           // a road route over 3x the straight line is probably the wrong way round a lake or sea
+
+const routes = new Map();       // key -> [[lat, lng], ...] or null (no road route)
+const lines = new Map();        // key -> Set of Leaflet polylines waiting for that route
+const queue = [], queued = new Set();
+let store = null, busy = false, changed = [];
+
+export const isRoad = l => ROAD_MODES.has(l.mode);
+const r4 = p => p[0].toFixed(4) + ',' + p[1].toFixed(4);
+export const routeKey = (a, b) => r4(a) + ';' + r4(b);
+
+// Google's encoded polyline format, which is what OSRM sends back
+export function decode(s, precision = 5) {
+  const f = Math.pow(10, precision), out = [];
+  let i = 0, lat = 0, lng = 0;
+  while (i < s.length) {
+    for (const k of [0, 1]) {
+      let shift = 0, res = 0, b;
+      do { b = s.charCodeAt(i++) - 63; res |= (b & 31) << shift; shift += 5; } while (b >= 32);
+      const d = res & 1 ? ~(res >> 1) : res >> 1;
+      if (k) lng += d; else lat += d;
+    }
+    out.push([lat / f, lng / f]);
+  }
+  return out;
+}
+export function encode(pts, precision = 5) {
+  const f = Math.pow(10, precision); let out = '', pl = 0, pg = 0;
+  const enc = v => { v = v < 0 ? ~(v << 1) : v << 1; let s = ''; while (v >= 32) { s += String.fromCharCode((32 | (v & 31)) + 63); v >>= 5; } return s + String.fromCharCode(v + 63); };
+  pts.forEach(([la, lo]) => { const a = Math.round(la * f), b = Math.round(lo * f); out += enc(a - pl) + enc(b - pg); pl = a; pg = b; });
+  return out;
+}
+// Douglas-Peucker in degrees: ~0.0004 deg is about 40 m, plenty for a map and keeps long drives small
+function simplify(pts, tol = 0.0004) {
+  if (pts.length < 3) return pts;
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]], t2 = tol * tol;
+  while (stack.length) {
+    const [s, e] = stack.pop(); let best = 0, bi = -1;
+    const [ay, ax] = pts[s], [by, bx] = pts[e], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    for (let i = s + 1; i < e; i++) {
+      const [py, px] = pts[i]; let t = L ? ((px - ax) * dx + (py - ay) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+      const ex = ax + t * dx - px, ey = ay + t * dy - py, d = ex * ex + ey * ey;
+      if (d > best) { best = d; bi = i; }
+    }
+    if (best > t2) { keep[bi] = 1; stack.push([s, bi], [bi, e]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
+// load what's been fetched before. adapter: { list(), put(row) }; a missing table just means no cache yet
+export async function initRoutes(adapter) {
+  store = adapter;
+  try { (await adapter.list()).forEach(r => routes.set(r.key, r.geom ? decode(r.geom) : null)); } catch (e) { store = null; }
+}
+
+// the points to draw for a leg: the road route if we have it, else the straight line (and ask for the route)
+export function groundPoints(l, a, b) {
+  if (!isRoad(l)) return [a, b];
+  const k = routeKey(a, b);
+  if (routes.has(k)) return routes.get(k) || [a, b];
+  want(k, a, b);
+  return [a, b];
+}
+// draw a leg's ground line, and reshape it in place once its road route comes back
+export function watchLine(l, a, b, poly) {
+  if (!isRoad(l)) return poly;
+  const k = routeKey(a, b);
+  if (routes.has(k)) return poly;
+  if (!lines.has(k)) lines.set(k, new Set());
+  lines.get(k).add(poly);
+  return poly;
+}
+// queue up routes for a set of legs (ends already found), e.g. everything on the map
+export function prefetch(items) { items.forEach(([l, a, b]) => { if (a && b && isRoad(l)) { const k = routeKey(a, b); if (!routes.has(k)) want(k, a, b); } }); }
+export const pending = () => queue.length;
+let listener = null;
+export const onRoutes = fn => { listener = fn; };
+
+function want(k, a, b) {
+  if (queued.has(k) || hav(a, b) < 0.3) return;
+  queued.add(k); queue.push({ k, a, b });
+  if (!busy) pump();
+}
+async function pump() {
+  busy = true;
+  while (queue.length) {
+    const { k, a, b } = queue.shift();
+    let pts;
+    try { pts = await fetchRoute(a, b); } catch (e) { queued.delete(k); lines.delete(k); continue; } // offline or router down: try again next load
+    routes.set(k, pts);
+    if (store) store.put({ key: k, geom: pts ? encode(pts) : null }).catch(() => {});
+    (lines.get(k) || []).forEach(p => { if (pts && p._map) p.setLatLngs(pts); }); lines.delete(k);
+    changed.push(k);
+    if (listener && !queue.length) { const c = changed; changed = []; listener(c); }
+    await new Promise(r => setTimeout(r, GAP_MS));
+  }
+  busy = false;
+  if (listener && changed.length) { const c = changed; changed = []; listener(c); }
+}
+async function fetchRoute(a, b) {
+  const q = `${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=polyline`;
+  let last;
+  for (const base of ROUTERS) {
+    try {
+      const res = await fetch(base + q);
+      if (res.status === 429 || res.status >= 500) { last = new Error('router busy'); continue; }
+      const j = await res.json();
+      if (j.code !== 'Ok' || !j.routes || !j.routes.length) return null;   // NoRoute, NoSegment: no road between them
+      const r = j.routes[0], straight = hav(a, b) * 1609.34;
+      if (straight > 8000 && r.distance > straight * MAX_DETOUR) return null;
+      const pts = simplify(decode(r.geometry));
+      // pin the ends to the places themselves, so the line meets the dots
+      return [a, ...pts, b];
+    } catch (e) { last = e; }
+  }
+  throw last || new Error('no router');
+}
+
+// walk along a polyline by distance: k in 0..1 -> [lat, lng]; used by the replay and flyover
+export function along(pts) {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + hav(pts[i - 1], pts[i]));
+  const total = cum[cum.length - 1] || 1;
+  const at = k => {
+    const d = Math.max(0, Math.min(1, k)) * total;
+    let lo = 0, hi = cum.length - 1; while (lo < hi - 1) { const m = (lo + hi) >> 1; if (cum[m] <= d) lo = m; else hi = m; }
+    const seg = cum[hi] - cum[lo] || 1, t = (d - cum[lo]) / seg;
+    return [pts[lo][0] + (pts[hi][0] - pts[lo][0]) * t, pts[lo][1] + (pts[hi][1] - pts[lo][1]) * t];
+  };
+  // the points up to k, ending exactly at k (for drawing the line as it grows)
+  at.upTo = k => {
+    const d = Math.max(0, Math.min(1, k)) * total; const out = [];
+    for (let i = 0; i < pts.length && cum[i] <= d; i++) out.push(pts[i]);
+    out.push(at(k)); return out;
+  };
+  return at;
+}

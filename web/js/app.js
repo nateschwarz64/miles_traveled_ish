@@ -3,6 +3,7 @@ import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween,
   cachedJson, arc, arcLines, splitDateline, wrapLng, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed } from './store.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
+import { initRoutes, groundPoints, watchLine, along } from './roads.js';
 
 const UI = { page: 'home', tripYear: 'All', tripType: 'All', tripWho: 'mine', tripQuery: '', storyQuery: '', storyPerson: '', statsYear: 'All', raceMetric: 'miles' };
 const sheetStack = [];
@@ -18,7 +19,7 @@ async function boot() {
   // reload only when the sign-in state really flips (Supabase also fires SIGNED_IN on every load)
   db.onAuth(ev => { if ((ev === 'SIGNED_OUT' && S.email) || (ev === 'SIGNED_IN' && !S.email)) location.reload(); });
   if (!S.email) return loginPage();
-  try { await load(); } catch (e) { $('#loading').innerHTML = `Could not load your data: ${esc(e.message)}<br><br><button class="btn" data-click="signOut">Sign out</button>`; return; }
+  try { await Promise.all([load(), initRoutes(db.routes)]); } catch (e) { $('#loading').innerHTML = `Could not load your data: ${esc(e.message)}<br><br><button class="btn" data-click="signOut">Sign out</button>`; return; }
   {
     if (db.kind === 'supabase' && !D().people.length) { $('#loading').innerHTML = `Signed in as ${esc(S.email)}, but this email isn't on the family list yet. Ask whoever set up the app to add you on the People page.<br><br><button class="btn" data-click="signOut">Sign out</button>`; return; }
   }
@@ -294,6 +295,8 @@ function renderTrips() {
   s.oninput = () => { UI.tripQuery = s.value; const pos = s.selectionStart; renderTrips(); after($('#page-trips')); const n = $('#tripSearch'); n.focus(); n.setSelectionRange(pos, pos); };
 }
 
+// a leg's line: flights arc, drives follow the road once their route is in (straight until then)
+const legLine = (l, a, b, style) => isFlight(l) ? L.polyline(arcLines(a, b), style) : watchLine(l, a, b, L.polyline(splitDateline(groundPoints(l, a, b)), style));
 function tripDetail(id) {
   if (!X().trip[id]) return toast('Trip not found', true);
   openSheet(() => (X().trip[id] || {}).name || 'Trip', () => tripHtml(id), body => {
@@ -301,7 +304,7 @@ function tripDetail(id) {
     const m = L.map(box, { zoomControl: false, attributionControl: false, scrollWheelZoom: false });
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(m);
     const g = L.featureGroup().addTo(m);
-    (X().legsByTrip.get(id) || []).forEach(l => { const [a, b] = legEnds(l); if (a && b) L.polyline(isFlight(l) ? arcLines(a, b) : splitDateline([a, b]), { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2.5, dashArray: isFlight(l) ? '5 5' : null }).addTo(g); });
+    (X().legsByTrip.get(id) || []).forEach(l => { const [a, b] = legEnds(l); if (a && b) legLine(l, a, b, { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2.5, dashArray: isFlight(l) ? '5 5' : null }).addTo(g); });
     (X().staysByTrip.get(id) || []).forEach(s => { const ll = X().ll[s.place]; if (ll) L.circleMarker(ll, { radius: 5 + Math.min(10, Math.sqrt(daysBetween(s.arrive, s.leave)) * 2), color: '#c8402f', fillOpacity: .7 }).bindTooltip(s.place).addTo(g); });
     (X().pinsByTrip.get(id) || []).forEach(p => { const ll = parseLL(p.latlong); if (ll) L.circleMarker(ll, { radius: 3, color: '#1baf7a', fillOpacity: 1 }).bindTooltip(p.name).addTo(g); });
     if (g.getLayers().length) m.fitBounds(g.getBounds().pad(0.2)); else m.setView([30, 0], 1);
@@ -1171,14 +1174,14 @@ async function flyover(id) {
   for (const x of ev) {
     if (st.stop) return;
     if (x.kind === 'leg') {
-      const a = lonlat(x.e[0]), b = lonlat(x.e[1]), flight = isFlight(x.l), gi = d3.geoInterpolate(a, b), z1 = zoomFor(a, b), cam0 = cam, z0 = zoom, ci = d3.geoInterpolate(cam0, a);
+      const a = lonlat(x.e[0]), b = lonlat(x.e[1]), flight = isFlight(x.l), road = flight ? null : groundPoints(x.l, x.e[0], x.e[1]), walk = road && road.length > 2 ? along(road) : null, gi = walk ? k => lonlat(walk(k)) : d3.geoInterpolate(a, b), z1 = zoomFor(a, b), cam0 = cam, z0 = zoom, ci = d3.geoInterpolate(cam0, a);
       hud(x.l.date); card.classList.add('hidden');
       if (!reduce) await anim(700, k => { cam = ci(k); zoom = z0 + (z1 - z0) * k; });
       const line = { flight, pts: [a] }; done.push(line); const m0 = miles;
       const ms = reduce ? 0 : Math.max(900, Math.min(3600, 500 + Math.sqrt(num(x.l.miles)) * 35));
       plane = { flight, at: a, icon: legEmoji(x.l) };
-      if (ms) await anim(ms, k => { const c = gi(k); cam = c; plane.at = c; line.pts = d3.range(0, k + 1e-9, Math.max(k / 40, .001)).map(gi).concat([c]); miles = m0 + num(x.l.miles) * k; hud(); });
-      line.pts = d3.range(0, 1.0001, .025).map(gi); miles = m0 + num(x.l.miles); cam = b; plane = null; hud(); draw();
+      if (ms) await anim(ms, k => { const c = gi(k); cam = c; plane.at = c; line.pts = walk ? walk.upTo(k).map(lonlat) : d3.range(0, k + 1e-9, Math.max(k / 40, .001)).map(gi).concat([c]); miles = m0 + num(x.l.miles) * k; hud(); });
+      line.pts = walk ? road.map(lonlat) : d3.range(0, 1.0001, .025).map(gi); miles = m0 + num(x.l.miles); cam = b; plane = null; hud(); draw();
     } else {
       const s = x.s, c = lonlat(X().ll[s.place]), n = daysBetween(s.arrive, s.leave);
       if (!dots.some(d => d[0] === c[0] && d[1] === c[1])) dots.push(c);
@@ -1278,7 +1281,7 @@ async function drawMap(fit) {
     const g = L.featureGroup();
     P.legs.filter(l => inY(l.date) && inT(l.trip_id)).forEach(l => {
       const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
-      L.polyline(isFlight(l) ? arcLines(a, b) : splitDateline([a, b]), { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: isFlight(l) ? 1.6 : 2.6, opacity: .7, dashArray: isFlight(l) ? '4 4' : null })
+      legLine(l, a, b, { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: isFlight(l) ? 1.6 : 2.6, opacity: .7, dashArray: isFlight(l) ? '4 4' : null })
         .bindPopup(`<b>${esc(l.name || '')}</b><br>${niceDate(l.date)} · ${fmt(l.miles)} mi<br>${esc((X().trip[l.trip_id] || {}).name || '')}<br>${(l.people || []).filter(p => p !== S.focus).map(p => esc(P0(p).name)).join(', ')}`).addTo(g);
     });
     mapLayers.routes = g.addTo(map);
@@ -1333,18 +1336,17 @@ function startReplay() {
   const nextLeg = () => {
     if (st.stop) return;
     if (i >= legs.length) { $('#rpSub').textContent = `Done! ${legs.length} legs, ${st.countries.size} countries.`; return; }
-    const { l, e: [a, b] } = legs[i++], pts = isFlight(l) ? arc(a, b, 40) : [a, b].map((p, k, arr) => p);
+    const { l, e: [a, b] } = legs[i++], pts = isFlight(l) ? arc(a, b, 40) : groundPoints(l, a, b), walk = along(pts);
     const line = L.polyline([pts[0]], { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2, opacity: .85 }).addTo(g);
     const icon = legEmoji(l); if (icon !== st.icon) { st.icon = icon; plane.setIcon(L.divIcon({ className: 'plane-icon', html: icon, iconSize: [20, 20] })); }
     groundCountries(l).forEach(c => st.countries.add(c));
     $('#rpDate').textContent = niceDate(l.date);
     $('#rpSub').textContent = `${l.name || l.to_place} · ${(X().trip[l.trip_id] || {}).name || ''} · ${st.countries.size} countries`;
     const dur = Math.max(160, Math.min(1400, 200 + Math.sqrt(num(l.miles)) * 12)) / st.speed, t0 = performance.now(), m0 = st.miles;
-    const full = pts.length > 2 ? pts : Array.from({ length: 21 }, (_, k) => [a[0] + (b[0] - a[0]) * k / 20, a[1] + (b[1] - a[1]) * k / 20]);
     const tick = t => {
       if (st.stop) return;
-      const k = Math.min(1, (t - t0) / dur), n = Math.max(1, Math.round(k * (full.length - 1)));
-      line.setLatLngs(splitDateline(full.slice(0, n + 1))); plane.setLatLng([full[n][0], wrapLng(full[n][1])]);
+      const k = Math.min(1, (t - t0) / dur), at = walk(k);
+      line.setLatLngs(splitDateline(walk.upTo(k))); plane.setLatLng([at[0], wrapLng(at[1])]);
       st.miles = m0 + num(l.miles) * k; $('#rpMiles').textContent = fmt(st.miles);
       if (k < 1) requestAnimationFrame(tick); else setTimeout(nextLeg, 60 / st.speed);
     };
@@ -1446,7 +1448,7 @@ function startFamilyPaths() {
       const col = personColor(x.p), w = 2 + (on.length - 1 - k) * 1.5;
       x.P.legs.forEach(l => {
         const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
-        L.polyline(isFlight(l) ? arcLines(a, b) : splitDateline([a, b]), { color: col, weight: w, opacity: .75 }).bindTooltip(`${esc(x.p.name)}: ${esc(l.name || '')} · ${niceDate(l.date)}`).addTo(g);
+        legLine(l, a, b, { color: col, weight: w, opacity: .75 }).bindTooltip(`${esc(x.p.name)}: ${esc(l.name || '')} · ${niceDate(l.date)}`).addTo(g);
       });
     });
     // crossings: same place, same night, at least one of them away from home; runs of nights merge into one star

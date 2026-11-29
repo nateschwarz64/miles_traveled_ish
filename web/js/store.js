@@ -23,6 +23,11 @@ function supabaseAdapter(cfg) {
       return out;
     },
     async upsert(t, row) { return check(await sb.from(t).upsert(row).select().single()); },
+    // cached road routes (see roads.js); kept out of TABLES so the app still loads before the table exists
+    routes: {
+      async list() { const out = []; for (let i = 0; ; i += 1000) { const rows = check(await sb.from('routes').select('key,geom').range(i, i + 999)); out.push(...rows); if (rows.length < 1000) return out; } },
+      async put(row) { check(await sb.from('routes').upsert(row)); },
+    },
     async upsertMany(t, rows) { if (rows.length) check(await sb.from(t).upsert(rows)); },
     async remove(t, id) { check(await sb.from(t).delete().eq(keyOf(t), id)); },
     async removeWhere(t, col, val) { check(await sb.from(t).delete().eq(col, val)); },
@@ -43,6 +48,7 @@ function localAdapter(seed) {
     async email() { return (db.people.find(p => p.email) || {}).email || 'demo@example.com'; },
     async signIn() {}, async signOut() {}, async setPassword() {}, onAuth() {},
     async loadAll() { return JSON.parse(JSON.stringify(db)); },
+    routes: { async list() { return db.routes || []; }, async put(row) { (db.routes = (db.routes || []).filter(r => r.key !== row.key)).push(row); } },
     async upsert(t, row) {
       const k = keyOf(t); if (!row[k]) row[k] = newId();
       const i = db[t].findIndex(r => r[k] === row[k]);
