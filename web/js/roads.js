@@ -134,6 +134,12 @@ async function fetchRoute(a, b) {
   throw last || new Error('no router');
 }
 
+// the road distance in miles between two ends, once their route is known (null: not known yet or no road)
+export function routeMiles(a, b) {
+  const pts = routes.get(routeKey(a, b)); if (!pts) return null;
+  let m = 0; for (let i = 1; i < pts.length; i++) m += hav(pts[i - 1], pts[i]);
+  return Math.round(m);
+}
 // walk along a polyline by distance: k in 0..1 -> [lat, lng]; used by the replay and flyover
 export function along(pts) {
   const cum = [0];

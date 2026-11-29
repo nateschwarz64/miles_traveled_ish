@@ -270,3 +270,16 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .peak-pin.done { color: #7a3e12; }
 .peak-pin.planned, .peak-pin.want { color: #fff; -webkit-text-stroke: 1.5px #2f8f4e; }
 .peak-pin.left { color: #8a8f93; opacity: .55; font-size: 12px; }
+
+/* a trip's route: stops down a line, with the flight or drive between them */
+.route .stop, .route .hop { display: flex; align-items: center; gap: 10px; position: relative; }
+.route .stop { padding: 6px 0; }
+.route .hop { padding: 2px 0 2px 0; color: var(--muted); }
+.route .dot { width: 26px; flex: none; text-align: center; }
+.route .stop .s { font-size: 12px; color: var(--muted); }
+.route .hop::before { content: ''; position: absolute; left: 12px; top: -6px; bottom: -6px; border-left: 2px dotted var(--line); z-index: 0; }
+.route .hop .dot { position: relative; z-index: 1; background: var(--card, #fff); }
+.route .gap { color: #b5651d; }
+.day-photos { display: flex; gap: 6px; overflow-x: auto; margin: 6px 0; }
+.day-photos span { flex: 0 0 64px; cursor: pointer; }
+.day-photos img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; display: block; background: var(--line); }

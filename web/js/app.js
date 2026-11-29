@@ -1,10 +1,26 @@
 // Miles Traveled — pages, forms and actions.
 import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween, hav, parseLL, groupBy, sum, uniq, pct, newId, sumBy, toast,
   cachedJson, arc, arcLines, splitDateline, wrapLng, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
-import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits } from './store.js';
+import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData } from './store.js';
+const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
-import { initRoutes, groundPoints, watchLine, along, onProgress } from './roads.js';
+import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, isRoad } from './roads.js';
+// Drives and bus rides get road miles once their road route is known. Miles you typed yourself stay as they are
+// (miles_source 'typed'); a straight-line guess ('estimate', or nothing) is replaced by the road distance ('road').
+let roadBusy = false;
+async function applyRoadMiles() {
+  if (roadBusy || !S.D || S.dbVersion < 18 || (db.kind === 'local' && !window.TRAVEL_TEST_ROADS)) return;
+  const ups = D().legs.filter(l => isRoad(l) && l.miles_source !== 'typed').map(l => {
+    const [a, b] = legEnds(l); const m = a && b ? routeMiles(a, b) : null;
+    return m && (num(l.miles) !== m || l.miles_source !== 'road') ? { id: l.id, trip_id: l.trip_id, mode: l.mode, miles: m, miles_source: 'road' } : null;
+  }).filter(Boolean);
+  if (!ups.length) return;
+  roadBusy = true;
+  try { await saveMany('legs', ups); } catch (e) { /* try again next time */ } finally { roadBusy = false; }
+  if (UI.page !== 'map') renderPage();
+}
+onRoutes(() => applyRoadMiles());
 // while drives are still being matched to roads, say so on the map
 onProgress(({ left, saving }) => {
   const wrap = $('#mapWrap'); if (!wrap) return;
@@ -33,6 +49,7 @@ async function boot() {
   }
   $('#loading').style.display = 'none';
   document.body.classList.add('ready');
+  setTimeout(applyRoadMiles, 3000);
   go(location.hash.slice(1) || 'home');
 }
 function setupNeeded() {
@@ -60,16 +77,19 @@ function loginPage() {
 function go(page) {
   if (!['home', 'map', 'trips', 'stories', 'people', 'stats'].includes(page)) page = 'home';
   if (UI.page === 'map' && page !== 'map') { stopReplay(); if ($('#mapWrap').classList.contains('fullscreen')) toggleMapFullscreen(false); }
-  UI.page = page;
+  UI.page = page; if (['stats', 'people', 'stories'].includes(page)) UI.youPage = page;
   history.replaceState(null, '', '#' + page);
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === 'page-' + page));
-  document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.page === page));
+  const you = ['stats', 'people', 'stories'].includes(page);
+  document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.page === page || (you && b.dataset.page === 'you')));
   renderWho();
   renderPage();
   window.scrollTo(0, 0);
 }
 function renderPage() {
   ({ home: renderHome, map: renderMap, trips: renderTrips, stories: renderStories, people: renderPeople, stats: renderStats })[UI.page]();
+  // Stats, People and Stories live under one "You" tab
+  if (['stats', 'people', 'stories'].includes(UI.page)) $('#page-' + UI.page).insertAdjacentHTML('afterbegin', `<div class="seg you-seg" style="margin-bottom:10px">${[['stats', 'Stats'], ['people', 'People'], ['stories', 'Stories']].map(([k, v]) => `<button class="${UI.page === k ? 'on' : ''}" data-click="go" data-arg="${k}">${v}</button>`).join('')}</div>`);
   after($('#page-' + UI.page));
 }
 function after(root) { hydrateImages(root); fillStamps(root); root.querySelectorAll('.bar > i[data-w]').forEach(i => onVisible(i, () => i.style.width = i.dataset.w + '%')); }
@@ -115,17 +135,17 @@ function bars(rows, { onClick, f = fmt, color } = {}) {
     <div class="t" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r[0])}</div>
     <div class="bar"><i data-w="${pct(r[1], max)}" ${color ? `style="background:${color}"` : ''}></i></div><div class="s mono" style="text-align:right;min-width:60px">${f(r[1])}</div></div>`).join('')}</div>`;
 }
-function tripPeople(id) { return uniq((X().legsByTrip.get(id) || []).concat(X().staysByTrip.get(id) || [], X().summitsByTrip.get(id) || []).flatMap(r => r.people || [])); }
+function tripPeople(id) { return uniq(tripWho(id).concat(((X().trip[id] || {}).groups || []), (X().legsByTrip.get(id) || []).concat(X().staysByTrip.get(id) || [], X().summitsByTrip.get(id) || []).flatMap(r => r.people || []))); }
 function tripCard(t) {
   const miles = tripMiles(t.id), who = tripPeople(t.id).filter(p => P0(p).kind !== 'group');
   const cover = (X().photosByTrip.get(t.id) || [])[0];
-  const est = t.date_confidence && t.date_confidence !== 'Exact' ? '<span class="chip gray">dates estimated</span>' : '';
+  const est = t.date_confidence && t.date_confidence !== 'Exact' ? `<span class="chip gray">dates ${esc(t.date_confidence.toLowerCase())}</span>` : '';
   return `<div class="card tap row" data-click="trip" data-arg="${esc(t.id)}" style="align-items:stretch">
     ${cover ? `<div style="width:64px;flex:none">${img(cover.path, '', 'style="width:64px;height:64px;object-fit:cover;border-radius:8px"')}</div>` : ''}
     <div class="grow"><div class="row between" style="align-items:flex-start"><div class="grow"><div style="font-weight:700;font-family:var(--serif);font-size:16px">${esc(t.name)}</div>
       <div class="small muted">${esc(t.place || '')}${t.start_date ? ' · ' + niceDate(t.start_date) : ''}${tripDays(t) ? ' · ' + tripDays(t) + ' days' : ''}</div></div>
       <div style="text-align:right"><b class="mono">${fmt(miles)}</b><div class="tiny muted">miles</div></div></div>
-    <div class="row wrap" style="margin-top:6px;gap:6px">${faces(who, 22)}${t.status === 'Planned' ? '<span class="chip warn">Planned</span>' : ''}${t.trip_type ? `<span class="chip gray">${esc(t.trip_type)}</span>` : ''}${(X().summitsByTrip.get(t.id) || []).length ? `<span class="chip">⛰ ${(X().summitsByTrip.get(t.id) || []).map(x => esc(x.peak)).join(', ')}</span>` : ''}${est}
+    <div class="row wrap" style="margin-top:6px;gap:6px">${faces(who, 22)}${t.status === 'Planned' ? '<span class="chip warn">Planned</span>' : ''}${t.trip_type ? `<span class="chip gray">${esc(t.trip_type)}</span>` : ''}${(t.groups || []).filter(g => X().person[g]).map(g => `<span class="chip gray">👥 ${esc(P0(g).name)}</span>`).join('')}${(X().summitsByTrip.get(t.id) || []).length ? `<span class="chip">⛰ ${(X().summitsByTrip.get(t.id) || []).map(x => esc(x.peak)).join(', ')}</span>` : ''}${est}
       <span class="small muted">${esc(tripCountries(t.id).join(', '))}</span></div></div></div>`;
 }
 const tripDays = t => isDate(t.start_date) && isDate(t.end_date) ? daysBetween(t.start_date, t.end_date) + 1 : 0;
@@ -191,6 +211,7 @@ function routeLines(legs) { return legs.map(legEnds).filter(([a, b]) => a && b).
 
 function homeAlerts(P) {
   const out = [], today = S.today;
+  if (db.kind !== 'local' && S.dbVersion < NEEDS_UPDATE) out.push({ html: `<b>🛠 Run update ${S.dbVersion ? S.dbVersion + 1 : 'files'} in Supabase</b><div class="small">This version of the app needs ${S.dbVersion ? `updates ${S.dbVersion + 1} to ${NEEDS_UPDATE}` : `the update files up to ${NEEDS_UPDATE}`} (Supabase → SQL Editor, one at a time, in order). Until then, some saves won't work.</div>` });
   const lb = lastBackup();
   if (db.kind !== 'local' && (!lb || daysBetween(lb, today) > 30)) out.push({ html: `<b>💾 Time for a backup</b><div class="small">${lb ? 'Last one was ' + daysBetween(lb, today) + ' days ago' : 'No backup on this device yet'}. Tap to download your data.</div>`, click: 'exportJson' });
   D().documents.filter(d => d.person_id === S.focus && isDate(d.expires)).forEach(d => {
@@ -217,7 +238,7 @@ function onThisDay(P) {
   P.legs.forEach(l => {
     const y = Number(String(l.date).slice(0, 4));
     if (isDate(l.date) && l.date.slice(5) === md && y < y0 && !out.some(o => o.trip === l.trip_id && o.year === y))
-      out.push({ year: y, yearsAgo: y0 - y, title: l.name || `${l.from_place} → ${l.to_place}`, sub: `${l.mode}${l.miles ? ' · ' + fmt(l.miles) + ' mi' : ''}`, trip: l.trip_id });
+      out.push({ year: y, yearsAgo: y0 - y, title: legName(l), sub: `${l.mode}${l.miles ? ' · ' + fmt(l.miles) + ' mi' : ''}`, trip: l.trip_id });
   });
   D().stories.forEach(s => { const y = Number(String(s.date).slice(0, 4)); if (isDate(s.date) && s.date.slice(5) === md && y < y0 && (has(s, S.focus) || P.mine(s.trip_id))) out.push({ year: y, yearsAgo: y0 - y, title: '✎ ' + (s.title || 'A story'), sub: String(s.body || '').slice(0, 140), trip: s.trip_id }); });
   return out.sort((a, b) => b.year - a.year);
@@ -321,7 +342,6 @@ function tripDetail(id) {
     (X().legsByTrip.get(id) || []).forEach(l => { const [a, b] = legEnds(l); if (a && b) legLine(l, a, b, legStyle(l, { weight: 2.5 })).addTo(g); });
     (X().summitsByTrip.get(id) || []).forEach(x => { const ll = summitLL(x); if (ll) summitMarker(x, ll).addTo(g); });
     (X().staysByTrip.get(id) || []).forEach(s => { const ll = X().ll[s.place]; if (ll) L.circleMarker(ll, { radius: 5 + Math.min(10, Math.sqrt(daysBetween(s.arrive, s.leave)) * 2), color: '#c8402f', fillOpacity: .7 }).bindTooltip(s.place).addTo(g); });
-    (X().pinsByTrip.get(id) || []).forEach(p => { const ll = parseLL(p.latlong); if (ll) L.circleMarker(ll, { radius: 3, color: '#1baf7a', fillOpacity: 1 }).bindTooltip(p.name).addTo(g); });
     if (g.getLayers().length) m.fitBounds(g.getBounds().pad(0.2)); else m.setView([30, 0], 1);
     setTimeout(() => m.invalidateSize(), 60);
   });
@@ -354,24 +374,31 @@ function dayHtml(id) {
   const t = X().trip[id]; if (!t) return '<div class="empty">This trip was deleted.</div>';
   const [a, b] = tripRange(id), legs = orderLegs(X().legsByTrip.get(id) || []), byDay = groupBy(legs.filter(l => isDate(l.date)), l => l.date);
   const undated = legs.filter(l => !isDate(l.date)), wk = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const legRow = l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">${legIcon(l)} ${esc(l.name || `${l.from_place || '?'} → ${l.to_place || '?'}`)}</div>
-    <div class="s">${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && /Estimated/.test(l.date_confidence) ? ' · estimated date' : ''}</div></div><span class="icon">✎</span></div>`;
+  const legRow = l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">${legIcon(l)} ${esc(legName(l))}</div>
+    <div class="s">${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) + ' date' : ''}</div></div><span class="icon">✎</span></div>`;
   const rows = [];
   for (let d = a, n = 1; d <= b; d = addDays(d, 1), n++) {
     const st = nightStay(id, d), last = d === b, dl = byDay.get(d) || [];
     const other = st && st.trip_id !== id ? ` <span class="chip gray">${esc((X().trip[st.trip_id] || {}).name || 'other trip')}</span>` : '';
-    const night = st ? `🛏 ${esc(st.place)}${st.confidence === 'In transit' ? ' <span class="chip gray">in transit</span>' : ''}${st.confidence === 'Estimated' ? ' <span class="chip gray">estimated</span>' : ''}${other}`
+    const night = st ? `🛏 ${esc(st.place)}${st.in_transit ? ' <span class="chip gray">in transit</span>' : ''}${st.confidence && st.confidence !== 'Exact' ? ` <span class="chip gray">${esc(st.confidence.toLowerCase())}</span>` : ''}${other}`
       : last ? '<span class="muted">🏠 Home (last day)</span>' : '<span class="muted">🛏 Not logged — tap to set</span>';
     const wd = wk[new Date(d + 'T12:00:00').getDay()];
     rows.push(`<div class="day-row"><div class="day-h"><b>${wd}, ${niceDate(d, false)}</b><span class="tiny muted">Day ${n}</span></div>
       <div class="card list">${dl.map(legRow).join('')}
         <div class="item tap day-night" data-click="dayNight" data-arg="${esc(id + '|' + d)}"><div class="grow">${night}</div><span class="icon">✎</span></div></div>
-      <button class="btn small ghost day-add" data-click="dayLeg" data-arg="${esc(id + '|' + d)}">+ Travel on ${niceDate(d, false)}</button></div>`);
+      ${dayPhotos(id, d).length ? `<div class="day-photos">${dayPhotos(id, d).map(ph => `<span data-click="photo" data-arg="${esc(ph.id)}" title="${esc(ph.place || '')}">${img(ph.path)}</span>`).join('')}</div>` : ''}
+      <div class="row wrap" style="gap:6px"><button class="btn small ghost day-add" data-click="dayLeg" data-arg="${esc(id + '|' + d)}">+ Travel on ${niceDate(d, false)}</button><button class="btn small ghost day-add" data-click="dayPhotos" data-arg="${esc(id + '|' + d)}">+ Photos</button></div></div>`);
   }
   return `<p class="small muted">Tap a night to change where you slept. Tap a flight or drive to edit it, or add travel on any day. Changing a night splits or joins the stays for you.</p>
     <div class="row wrap" style="gap:8px;margin:8px 0"><button class="btn small ghost" data-click="dayExtend" data-arg="${esc(id + '|-1')}">+ Day before</button><button class="btn small ghost" data-click="dayExtend" data-arg="${esc(id + '|1')}">+ Day after</button></div>
     ${rows.join('')}
     ${undated.length ? `<div class="section"><h3>No date yet</h3></div><div class="card list">${undated.map(legRow).join('')}</div>` : ''}`;
+}
+// a trip's photos from one day, and where you were that day (the night's place, else where the day's travel ended)
+const dayPhotos = (id, d) => (X().photosByTrip.get(id) || []).filter(p => p.date === d);
+function dayPlace(id, d) {
+  const dl = orderLegs((X().legsByTrip.get(id) || []).filter(l => l.date === d)), st = nightStay(id, d);
+  return (st && st.trip_id === id && st.place) || (dl.length && dl[dl.length - 1].to_place) || dayStart(id, d) || null;
 }
 // Where you were at the start of a day: the end of that day's last leg so far, else where you slept the night before.
 function dayStart(id, d) {
@@ -390,7 +417,7 @@ function dayNight(arg) {
   const guess = st ? st.place : ((X().legsByTrip.get(id) || []).filter(l => l.date === d).map(l => l.to_place).filter(Boolean).pop() || '');
   openSheet(`Night of ${niceDate(d)}`, `${datalists()}<form id="nightF">
     ${field({ k: 'place', label: 'Where you slept', value: guess, list: 'placesList', hint: placeHint })}
-    <div class="two">${field({ k: 'nights', label: 'Nights in a row', type: 'number', value: 1 })}${field({ k: 'transit', label: 'Layover', type: 'check', text: 'In transit (never left the airport)', value: st && st.confidence === 'In transit' })}</div>
+    <div class="two">${field({ k: 'nights', label: 'Nights in a row', type: 'number', value: 1 })}${field({ k: 'transit', label: 'Layover', type: 'check', text: 'In transit (never left the airport)', value: !!(st && st.in_transit) })}</div>
     <p class="tiny muted">Setting more than one night also changes the nights after this one. Stays on either side in the same place are joined into one.</p>
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${st ? `<button type="button" class="btn danger" id="nightClear">Not on the trip this night</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#nightF');
@@ -409,11 +436,12 @@ function dayNight(arg) {
 async function setNights(id, d, n, place, transit) {
   const end = addDays(d, n), cover = nightStay(id, d);
   let people = cover && cover.people && cover.people.length ? cover.people.slice() : tripPeople(id).filter(p => P0(p).kind !== 'group');
+  const sameAsTrip = !cover || !(cover.ownPeople || []).length;
   if (!people.includes(S.focus)) people.push(S.focus);
   const share = s => (s.people || []).some(p => people.includes(p));
   const hit = D().stays.filter(s => s.arrive < end && d < s.leave && share(s));
   const ups = new Map(), dels = new Set();
-  const copy = s => { const c = Object.assign({}, s); delete c.created_at; return c; };
+  const copy = s => { const c = Object.assign({}, s, { people: (s.ownPeople || []).slice() }); delete c.created_at; return c; };
   hit.forEach(s => {
     const left = s.arrive < d, right = s.leave > end;
     if (left) ups.set(s.id, Object.assign(copy(s), { leave: d }));
@@ -421,8 +449,8 @@ async function setNights(id, d, n, place, transit) {
     if (!left && !right) dels.add(s.id);
   });
   if (place) {
-    const conf = transit ? 'In transit' : 'Logged', key = s => [s.place, s.trip_id || '', s.confidence === 'In transit', (s.people || []).slice().sort().join(',')].join('|');
-    let rec = { id: newId(), trip_id: id, place, arrive: d, leave: end, people, confidence: conf };
+    const key = s => [s.place, s.trip_id || '', !!s.in_transit, (s.ownPeople || s.people || []).slice().sort().join(',')].join('|');
+    let rec = { id: newId(), trip_id: id, place, arrive: d, leave: end, people: sameAsTrip && tripWho(id).includes(S.focus) ? [] : people, confidence: 'Exact', in_transit: !!transit };
     const pool = D().stays.filter(s => !dels.has(s.id)).map(s => ups.get(s.id) || s).concat([...ups.values()].filter(u => !D().stays.some(s => s.id === u.id)));
     const prev = pool.find(s => s.leave === d && key(s) === key(rec)), next = pool.find(s => s.arrive === end && key(s) === key(rec));
     if (prev) { rec = Object.assign(copy(prev), { leave: end }); }
@@ -445,7 +473,7 @@ function tripHtml(id) {
   const t = X().trip[id]; if (!t) return '<div class="empty">This trip was deleted.</div>';
   const legs = (X().legsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1);
   const stays = (X().staysByTrip.get(id) || []).slice().sort((a, b) => a.arrive < b.arrive ? -1 : 1);
-  const stories = X().storiesByTrip.get(id) || [], photos = X().photosByTrip.get(id) || [], pins = X().pinsByTrip.get(id) || [];
+  const stories = X().storiesByTrip.get(id) || [], photos = X().photosByTrip.get(id) || [];
   const miles = sum(legs, l => l.miles), nightsN = sum(stays, s => daysBetween(s.arrive, s.leave));
   const cost = sum(legs, l => l.cost) + sum(stays, s => s.cost) + num(t.other_cost);
   const who = tripPeople(id);
@@ -459,25 +487,103 @@ function tripHtml(id) {
       ${cost ? statCard('$' + fmt(cost), `$${fmt1(miles ? cost / miles : 0)}/mile · $${fmt(nightsN ? cost / nightsN : 0)}/night`) : ''}</div>
     ${t.notes ? `<p class="small muted">${esc(t.notes)}</p>` : ''}
     <div class="row wrap" style="gap:8px;margin:12px 0">
-      <button class="btn small" data-click="editTrip" data-arg="${esc(id)}">✎ Edit name &amp; dates</button><button class="btn small" data-click="dayByDay" data-arg="${esc(id)}">📅 Day by day</button><button class="btn small ghost" data-click="newLeg" data-arg="${esc(id)}">+ Flight/drive</button>
-      <button class="btn small ghost" data-click="newStay" data-arg="${esc(id)}">+ Stay</button><button class="btn small ghost" data-click="newStory" data-arg="${esc(id)}">+ Story</button><button class="btn small ghost" data-click="newSummit" data-arg="${esc(id)}">+ Summit</button><button class="btn small gold" data-click="flyover" data-arg="${esc(id)}">🎬 Fly this trip</button>
+      <button class="btn small" data-click="editTrip" data-arg="${esc(id)}">✎ Edit trip</button><button class="btn small" data-click="dayByDay" data-arg="${esc(id)}">📅 Day by day</button>
+      <button class="btn small ghost" data-click="newStory" data-arg="${esc(id)}">+ Story</button><button class="btn small ghost" data-click="newSummit" data-arg="${esc(id)}">+ Summit</button><button class="btn small gold" data-click="flyover" data-arg="${esc(id)}">🎬 Replay this trip</button>
       <button class="btn small ghost" data-click="addPhotos" data-arg="${esc(id)}">+ Photos</button><button class="btn small ghost" data-click="mapTrip" data-arg="${esc(id)}">Big map</button></div>
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
     ${(X().summitsByTrip.get(id) || []).length ? `<div class="section"><h3>Summits (${(X().summitsByTrip.get(id) || []).length})</h3></div><div class="card list">${(X().summitsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1).map(summitRow).join('')}</div>` : ''}
-    <div class="section"><h3>Flights, drives and hikes (${legs.length})</h3></div>
-    <div class="card list">${legs.map(l => `<div class="item"><div class="grow"><div class="t">${legIcon(l)} ${esc(l.name || (l.from_place + ' → ' + l.to_place))}${l.class === 'First' ? ' <span class="chip gold">First</span>' : ''}</div>
-      <div class="s">${niceDate(l.date) || 'no date'} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.same_day ? ' · day trip' : ''}</div></div>${faces((l.people || []).filter(p => p !== S.focus), 20, 3)}
-      <button class="icon" title="Return trip" data-click="returnLeg" data-arg="${esc(l.id)}">⇄</button><button class="icon" title="Edit" data-click="editLeg" data-arg="${esc(l.id)}">✎</button></div>`).join('') || '<div class="empty">None yet</div>'}</div>
-    <div class="section"><h3>Where you slept (${stays.length})</h3></div>
-    <div class="card list">${stays.map(s => `<div class="item"><div class="grow"><div class="t">${esc(s.place)}</div><div class="s">${niceDate(s.arrive)} → ${niceDate(s.leave)} · ${daysBetween(s.arrive, s.leave)} night${daysBetween(s.arrive, s.leave) === 1 ? '' : 's'}${s.confidence === 'Estimated' ? ' · estimated' : ''}</div></div>
-      <button class="icon" data-click="editStay" data-arg="${esc(s.id)}">✎</button></div>`).join('') || '<div class="empty">None yet</div>'}</div>
-    ${pins.length ? `<div class="section"><h3>Google Earth pins (${pins.length})</h3></div><div class="card small">${uniq(pins.map(p => p.name)).slice(0, 50).map(esc).join(' · ')}</div>` : ''}
+    <div class="section"><h3>Route</h3><span class="small muted">${legs.length} flights, drives and hikes · ${fmt(nightsN)} nights</span></div>
+    ${routeHtml(id)}
     ${t.status === 'Planned' || (t.start_date && t.start_date >= S.today) ? `<div class="section"><h3>Packing list</h3><span class="small muted">${checked.size}/${pack.length}</span></div>
     <div class="card">${pack.map(p => `<label class="check"><input type="checkbox" data-change="pack" data-trip="${esc(id)}" data-item="${esc(p.id)}" ${checked.has(p.id) ? 'checked' : ''}> ${esc(p.item)} <span class="tiny muted">${esc(p.category || '')}</span></label>`).join('')}</div>` : ''}
     <div style="margin-top:20px"><button class="btn small danger" data-click="deleteTrip" data-arg="${esc(id)}">Delete trip</button></div>`;
 }
 
+// ------------------------------------------------------------------ route (a trip as an ordered list of stops)
+// A trip reads as stops in order: where it started, then each place you got to, how you got there, and how many
+// nights you stayed. Going home is just the last stop. Gaps (a drive or flight that doesn't start where the last
+// one ended) are flagged so they can be filled in.
+const townOf = p => (X().place[p] || {}).parent || p;
+const samePlace = (a, b) => !!a && !!b && (a === b || townOf(a) === townOf(b));
+function homeOn(d) { const hs = D().homes.filter(h => h.person_id === S.focus && (!d || h.from_date <= d)).sort((a, b) => a.from_date < b.from_date ? -1 : 1); return (hs[hs.length - 1] || {}).place || ''; }
+function tripStops(id) {
+  const all = orderLegs(X().legsByTrip.get(id) || []), legs = all.filter(l => isDate(l.date)), undated = all.filter(l => !isDate(l.date));
+  const stays = (X().staysByTrip.get(id) || []).slice().sort((a, b) => a.arrive < b.arrive ? -1 : 1), used = new Set();
+  const start = legs.length ? legs[0].from_place : (stays[0] || {}).place, out = [{ kind: 'start', place: start, date: legs.length ? legs[0].date : (stays[0] || {}).arrive }];
+  let cur = start;
+  legs.forEach((l, i) => {
+    if (cur && l.from_place && !samePlace(l.from_place, cur)) out.push({ kind: 'gap', from: cur, to: l.from_place, date: l.date });
+    const arr = l.end_date || l.date, fits = s => !used.has(s.id) && s.arrive >= l.date && s.arrive <= addDays(arr, 1);
+    const st = stays.find(s => fits(s) && s.place === l.to_place) || stays.find(s => fits(s) && samePlace(s.place, l.to_place) && !legs.slice(i + 1).some(n => n.to_place === s.place && n.date <= s.arrive));
+    if (st) used.add(st.id);
+    out.push({ kind: 'stop', place: l.to_place, leg: l, stay: st, date: arr, sameDay: (legs[i - 1] || {}).date === l.date, nextSameDay: (legs[i + 1] || {}).date === l.date });
+    cur = l.to_place;
+  });
+  // nights with no travel logged into them still show, in date order
+  stays.filter(s => !used.has(s.id)).forEach(s => { const k = out.findIndex((x, i) => i && x.date && x.date > s.arrive); out.splice(k < 0 ? out.length : k, 0, { kind: 'stop', place: s.place, stay: s, date: s.arrive }); });
+  return { stops: out, undated, last: out.filter(x => x.kind !== 'gap').pop() || {} };
+}
+function routeHtml(id) {
+  const { stops, undated, last } = tripStops(id), nights = s => s ? daysBetween(s.arrive, s.leave) : 0;
+  const row = x => {
+    if (x.kind === 'start') return x.place ? `<div class="stop start"><span class="dot">●</span><div class="grow"><b>${esc(x.place)}</b><div class="s">Start${x.date ? ' · ' + niceDate(x.date) : ''}</div></div></div>` : '';
+    if (x.kind === 'gap') return `<div class="stop gap"><span class="dot">⚠</span><div class="grow"><div class="s">Nothing logged from ${esc(x.from)} to ${esc(x.to)}</div></div><button class="btn small ghost" data-click="fillGap" data-arg="${esc([id, x.from, x.to, x.date || ''].join('|'))}">+ Add</button></div>`;
+    const l = x.leg, n = nights(x.stay);
+    return `${l ? `<div class="hop"><span class="dot">${legIcon(l)}</span><div class="grow tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="small">${esc(l.mode === 'Flight' && l.from_airport ? `${l.from_airport} → ${l.to_airport}` : l.mode)}${l.flight_no ? ' ' + esc(l.flight_no) : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) : ''}</span></div>
+        ${x.sameDay ? `<button class="icon small" title="Earlier" data-click="moveLeg" data-arg="${esc(l.id)}|-1">↑</button>` : ''}${x.nextSameDay ? `<button class="icon small" title="Later" data-click="moveLeg" data-arg="${esc(l.id)}|1">↓</button>` : ''}</div>` : ''}
+      <div class="stop"><span class="dot">${n ? '🛏' : '○'}</span><div class="grow tap" data-click="dayNight" data-arg="${esc(id + '|' + (x.stay ? x.stay.arrive : x.date))}"><b>${esc(x.place || '?')}</b>
+        <div class="s">${niceDate(x.stay ? x.stay.arrive : x.date) || 'no date'} · ${n ? `${n} night${n === 1 ? '' : 's'}` : 'passed through'}${x.stay && x.stay.in_transit ? ' · layover' : ''}${x.stay && x.stay.confidence && x.stay.confidence !== 'Exact' ? ' · ' + esc(x.stay.confidence.toLowerCase()) : ''}</div></div>${faces(((x.stay || x.leg || {}).ownPeople || []).filter(p => p !== S.focus), 20, 3)}</div>`;
+  };
+  const home = homeOn(last.date);
+  return `<div class="card route">${stops.map(row).join('') || '<div class="empty">No stops yet. Add the first place you went.</div>'}
+    <div class="row wrap" style="gap:8px;margin-top:10px"><button class="btn small" data-click="nextStop" data-arg="${esc(id)}">+ Next stop</button>${home && !samePlace(last.place, home) && stops.length > 1 ? `<button class="btn small ghost" data-click="backHome" data-arg="${esc(id)}">🏠 Back home</button>` : ''}</div>
+    <p class="tiny muted" style="margin:8px 0 0">Tap a stop to change its nights, or a ✈︎/🚗 line to edit that flight or drive.</p></div>
+    ${undated.length ? `<div class="section"><h3>No date yet</h3></div><div class="card list">${undated.map(l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">${legIcon(l)} ${esc(legName(l))}</div></div><span class="icon">✎</span></div>`).join('')}</div>` : ''}`;
+}
+// the next stop on a trip: where you went, how, when, and for how many nights. It adds the flight or drive
+// from the last stop, and the nights (joined onto a stay right before or after in the same place).
+function nextStop(id, prefill = {}) {
+  const { last } = tripStops(id), lastLeave = last.stay ? last.stay.leave : last.date;
+  const from = prefill.from || last.place || homeOn(S.today), date = prefill.date || lastLeave || (X().trip[id] || {}).start_date || S.today;
+  openSheet(prefill.title || 'Next stop', `${datalists()}<form id="stopF">
+    ${field({ k: 'to', label: 'Where to', value: prefill.to || '', list: 'placesList', hint: `From ${esc(from || '?')}. ${placeHint}` })}
+    <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
+    <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}</div>
+    ${field({ k: 'nights', label: 'Nights there', type: 'number', value: prefill.nights != null ? prefill.nights : 1, hint: '0 if you passed through or came home' })}
+    <button class="btn" style="width:100%;margin-top:16px">Add stop</button></form>`, body => {
+    const f = body.querySelector('#stopF'), g = n => f.querySelector(`[name="${n}"]`);
+    let picked = !!prefill.mode;
+    const sync = () => {
+      const a = X().ll[from], b = X().ll[g('to').value];
+      if (!picked && a && b) g('mode').value = hav(a, b) > 500 ? 'Flight' : 'Car';
+      body.querySelector('#apRow').style.display = g('mode').value === 'Flight' ? '' : 'none';
+    };
+    g('mode').addEventListener('change', () => { picked = true; sync(); }); g('to').addEventListener('change', sync); sync();
+    f.onsubmit = e => { e.preventDefault(); submit(async () => {
+      const r = readForm(f), to = await placeFor(r.to); if (!to) throw new Error('Where did you go?');
+      if (!r.date) throw new Error('Pick the date you went.');
+      const code = c => c ? c.toUpperCase() : null, fa = r.mode === 'Flight' ? code(r.from_airport) : null, ta = r.mode === 'Flight' ? code(r.to_airport) : null;
+      for (const [c, pl] of [[fa, from], [ta, to]]) if (c && !X().airport[c]) await save('airports', { code: c, name: c, place: pl, latlong: (X().place[pl] || {}).latlong || null });
+      const ap = c => c && X().airport[c] && parseLL(X().airport[c].latlong), A = ap(fa) || X().ll[from], B = ap(ta) || X().ll[to];
+      const leg = { id: newId(), trip_id: id, mode: r.mode, date: r.date, from_place: from, to_place: to, from_airport: fa, to_airport: ta, people: [], date_confidence: 'Exact',
+        miles: A && B ? Math.round(hav(A, B) * (r.mode === 'Flight' ? 1 : 1.25)) : null, ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}) };
+      await save('legs', leg);
+      const n = Math.max(0, Math.min(90, Math.round(num(r.nights))));
+      if (n) await setNights(id, r.date, n, to, false);
+      toast(n ? `Added ${to.split(',')[0]}, ${n} night${n === 1 ? '' : 's'}` : `Added ${to.split(',')[0]}`); closeSheet(); refresh();
+    }); };
+  });
+}
+// reorder flights and drives on the same day (the order is kept, so the app never has to guess it)
+async function moveLeg(arg) {
+  const [lid, dir] = arg.split('|'), l = D().legs.find(x => x.id === lid); if (!l) return;
+  const day = orderLegs((X().legsByTrip.get(l.trip_id) || []).filter(x => x.date === l.date)), i = day.indexOf(l), j = i + Number(dir);
+  if (j < 0 || j >= day.length) return;
+  [day[i], day[j]] = [day[j], day[i]];
+  await saveMany('legs', day.map((x, k) => ({ id: x.id, trip_id: x.trip_id, mode: x.mode, seq: k + 1 })));
+  refresh();
+}
 // ------------------------------------------------------------------ forms
 function field(f) {
   const v = f.value == null ? '' : f.value, id = 'f_' + f.k.replace(/\W/g, '_');
@@ -573,17 +679,20 @@ function tripForm(id, prefill) {
     <form id="tripF">${field({ k: 'name', label: 'Trip name', value: t.name, ph: 'Spring break in Morocco' })}
     ${field({ k: 'place', label: 'Main place', value: t.place, list: 'placesList', hint: placeHint })}
     <div class="two">${field({ k: 'start_date', label: 'Start', type: 'date', value: t.start_date })}${field({ k: 'end_date', label: 'End', type: 'date', value: t.end_date })}</div>
+    ${!isNew && contentRange(id) ? '<p class="tiny muted" style="margin:3px 0 0">These follow the trip\'s flights, drives, nights and summits, and update by themselves when those change.</p>' : ''}
     <div class="two">${field({ k: 'trip_type', label: 'Type', type: 'select', options: [''].concat(TRIP_TYPES), value: t.trip_type })}${field({ k: 'status', label: 'Status', type: 'select', options: ['Planned', 'Done'], value: t.status || 'Done' })}</div>
     <div class="two">${field({ k: 'organization', label: 'Organization', value: t.organization, list: 'orgList' })}${field({ k: 'other_cost', label: 'Other cost ($)', type: 'number', value: t.other_cost })}</div>
-    ${field({ k: 'date_confidence', label: 'Dates are', type: 'select', options: ['Exact', 'Estimated dates', 'Estimated length'], value: t.date_confidence || 'Exact' })}
+    ${field({ k: 'date_confidence', label: 'Dates are', type: 'select', options: SURE, value: t.date_confidence || 'Exact' })}
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: t.notes })}
-    ${!isNew ? `${peoplePicker(tripPeople(id))}<p class="small muted" style="margin:4px 0 0">Ticking or unticking someone here changes them on every flight, drive and stay in this trip.</p>` : ''}
+    ${!isNew ? `${peoplePicker(tripPeople(id))}<p class="small muted" style="margin:4px 0 0">Everyone ticked here is on every flight, drive, night and summit of this trip, unless one of those says otherwise.</p>` : ''}
     ${isNew ? `${peoplePicker(t.people || [S.focus])}<p class="small muted" style="margin:4px 0 0">Only tick who actually went. A trip can be anyone's, it doesn't need ${esc(P0(S.focus).name)}.</p>
-      <div class="section"><h3>Flights and drives</h3><button type="button" class="btn small ghost" data-click="addLegRow">+ Add</button></div><div id="legRows" data-skip></div>
-      <div class="section"><h3>Where you'll sleep</h3><button type="button" class="btn small ghost" data-click="addStayRow">+ Add</button></div><div id="stayRows" data-skip></div>` : ''}
+      <p class="small muted">Next you'll add the places, one stop at a time.</p>` : ''}
     <button class="btn" style="width:100%;margin-top:16px">${isNew ? 'Save trip' : 'Save changes'}</button></form>`, body => {
     body.querySelector('#tripF').onsubmit = e => { e.preventDefault(); submit(async () => {
-      const rec = readForm(e.target), who = rec.people || [S.focus]; delete rec.people;
+      const rec = readForm(e.target), who = rec.people || [S.focus];
+      // who went lives on the trip; groups (WR Team, Family…) are the trip's labels
+      rec.people = who.filter(p => !isGroup(p)); rec.groups = who.filter(isGroup);
+      if (!rec.people.length) throw new Error('Tick at least one person who went.');
       rec.place = await placeFor(rec.place) || null;
       if (!rec.name) throw new Error('Give the trip a name.');
       if (rec.start_date && rec.end_date && rec.end_date < rec.start_date) throw new Error('The end is before the start.');
@@ -592,19 +701,17 @@ function tripForm(id, prefill) {
         const legs = []; for (const r of body.querySelectorAll('#legRows .leg-row')) { const l = await legFromRow(r, rec.id, who); if (l) legs.push(l); }
         const rows = [...body.querySelectorAll('#stayRows .leg-row')].map(r => readRow(r)).filter(s => s.place);
         for (const s of rows) s.place = await placeFor(s.place);
-        const stays = rows.map(s => { if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: who, confidence: 'Logged' }; overlapCheck(st); return st; });
+        const stays = rows.map(s => { if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: [], confidence: 'Exact' }; overlapCheck(Object.assign({}, st, { people: rec.people })); return st; });
+        legs.forEach(l => l.people = []);
         await save('trips', rec); if (legs.length) await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
-        toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id);
+        toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id); nextStop(rec.id, { from: homeOn(rec.start_date || S.today), date: rec.start_date || null });
       } else {
+        const before = new Set(tripPeople(id).filter(p => !isGroup(p))), now = new Set(rec.people), add = [...now].filter(p => !before.has(p)), drop = [...before].filter(p => !now.has(p));
         rec.id = id; await save('trips', rec);
-        // whole-trip people: add whoever was ticked, remove whoever was unticked, on every leg and stay
-        {
-          const before = new Set(tripPeople(id)), now = new Set(who), add = [...now].filter(p => !before.has(p)), drop = [...before].filter(p => !now.has(p));
-          if (add.length || drop.length) for (const t of ['legs', 'stays', 'summits']) {
-            const rows = (t === 'legs' ? X().legsByTrip : t === 'stays' ? X().staysByTrip : X().summitsByTrip).get(id) || [];
-            if (!rows.length) continue;
-            await saveMany(t, rows.map(r => ({ id: r.id, people: uniq((r.people || []).filter(p => !drop.includes(p)).concat(add)) })));
-          }
+        // rows that follow the trip change by themselves; the few with their own list (someone left early) get the same change
+        if (add.length || drop.length) for (const t of ['legs', 'stays', 'summits']) {
+          const rows = ((t === 'legs' ? X().legsByTrip : t === 'stays' ? X().staysByTrip : X().summitsByTrip).get(id) || []).filter(r => (r.ownPeople || []).length);
+          if (rows.length) await saveMany(t, rows.map(r => ({ id: r.id, trip_id: r.trip_id, people: uniq(r.ownPeople.filter(p => !drop.includes(p)).concat(add)) })));
         }
         toast('Saved'); closeSheet(); refresh();
       }
@@ -629,12 +736,13 @@ async function legFromRow(r, tripId, who) {
   if (!a || !b) throw new Error(`${o.from} → ${o.to}: use an airport code from your list or one of your places.`);
   const auto = Math.round(hav(a.ll, b.ll) * (o.mode === 'Flight' ? 1 : 1.25));
   return { id: newId(), trip_id: tripId, mode: o.mode, date: o.date || null, from_place: a.place, to_place: b.place, from_airport: a.code || null, to_airport: b.code || null,
-    from_text: a.code ? `${a.code} – ${X().airport[a.code].name}` : a.place, to_text: b.code ? `${b.code} – ${X().airport[b.code].name}` : b.place,
-    miles: o.miles ? Number(o.miles) : auto, people: who, name: a.code && b.code ? `${a.code} → ${b.code}` : `To ${b.place.split(',')[0]}`, date_confidence: o.date ? 'Exact' : 'No date', same_day: false };
+    miles: o.miles ? Number(o.miles) : auto, people: who, date_confidence: o.date ? 'Exact' : null, ...(S.dbVersion >= 18 ? { miles_source: o.miles ? 'typed' : 'estimate' } : {}) };
 }
 
+// the day a new flight, stay, story or summit starts on: today if it falls inside the trip, else the trip's first day
+function tripDay(trip) { const t = X().trip[trip]; if (!t || !isDate(t.start_date)) return S.today; const end = isDate(t.end_date) ? t.end_date : t.start_date; return S.today >= t.start_date && S.today <= end ? S.today : t.start_date; }
 function legForm({ id, trip, prefill, title } = {}) {
-  const l = id ? D().legs.find(x => x.id === id) : Object.assign({ mode: 'Flight', trip_id: trip || (F().current || {}).id || '', date: S.today, people: trip ? tripPeople(trip).filter(p => P0(p).kind !== 'group') : [S.focus] }, prefill || {});
+  const l = id ? D().legs.find(x => x.id === id) : Object.assign({ mode: 'Flight', trip_id: trip || (F().current || {}).id || '', date: tripDay(trip || (F().current || {}).id), people: trip ? tripPeople(trip).filter(p => P0(p).kind !== 'group') : [S.focus] }, prefill || {});
   if (!l.people || !l.people.length) l.people = [S.focus];
   openSheet(id ? 'Edit flight or drive' : (title || 'New flight or drive'), `${datalists()}<form id="legF">
     <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Flight', 'Car', 'Train', 'Bus', 'Boat', 'Hike'], value: l.mode })}${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(), value: l.trip_id })}</div>
@@ -643,10 +751,12 @@ function legForm({ id, trip, prefill, title } = {}) {
     <div class="two">${field({ k: 'from_place', label: 'From place', value: l.from_place, list: 'placesList' })}${field({ k: 'to_place', label: 'To place', value: l.to_place, list: 'placesList', hint: placeHint })}</div>
     <div class="two">${field({ k: 'date', label: 'Date', type: 'date', value: l.date })}${field({ k: 'miles', label: 'Miles', type: 'number', value: l.miles, hint: '<span id="milesHint"></span>' })}</div>
     ${peoplePicker(l.people)}
-    <div class="two">${field({ k: 'name', label: 'Name', value: l.name, ph: 'DEN → LGW' })}${field({ k: 'flight_no', label: 'Flight number', value: l.flight_no, ph: 'UA 123' })}</div>
+    <details class="more-details"><summary class="small muted">More details (name, flight number, class, cost, notes)</summary>
+    <div class="two">${field({ k: 'name', label: 'Name (optional)', value: l.name, ph: id ? legName(Object.assign({}, l, { name: null })) : 'Filled in from the places' })}${field({ k: 'flight_no', label: 'Flight number', value: l.flight_no, ph: 'UA 123' })}</div>
     <div class="two">${field({ k: 'class', label: 'Class', type: 'select', options: ['', 'Economy', 'Premium', 'Business', 'First'], value: l.class })}${field({ k: 'cost', label: 'Cost ($)', type: 'number', value: l.cost })}</div>
-    ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: l.notes })}
-    <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn ghost" data-click="returnLeg" data-arg="${esc(id)}">⇄ Return</button><button type="button" class="btn danger" data-click="deleteLeg" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
+    ${field({ k: 'date_confidence', label: 'Date is', type: 'select', options: SURE, value: l.date_confidence || 'Exact' })}
+    ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: l.notes })}</details>
+    <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn danger" data-click="deleteLeg" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#legF'), g = n => f.querySelector(`[name="${n}"]`);
     const sync = () => {
       const mode = g('mode').value, fa = g('from_airport').value.toUpperCase(), ta = g('to_airport').value.toUpperCase();
@@ -654,18 +764,21 @@ function legForm({ id, trip, prefill, title } = {}) {
       if (mode === 'Flight') {
         [['from', fa], ['to', ta]].forEach(([side, c]) => { const a = X().airport[c]; if (a && !g(side + '_place').value) g(side + '_place').value = a.place || ''; });
         body.querySelector('#apHint').textContent = [fa, ta].filter(c => c.length === 3 && !X().airport[c]).map(c => `${c} is new and will be added to your airports.`).join(' ');
-        if (fa && ta && !g('name').value) g('name').value = `${fa} → ${ta}`;
       }
       const ap = c => X().airport[c] && parseLL(X().airport[c].latlong);
       const a = (mode === 'Flight' && ap(fa)) || X().ll[g('from_place').value], b = (mode === 'Flight' && ap(ta)) || X().ll[g('to_place').value];
       const est = a && b ? Math.round(hav(a, b) * (mode === 'Flight' ? 1 : 1.25)) : 0;
-      body.querySelector('#milesHint').innerHTML = est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
+      const road = mode !== 'Flight' && a && b ? routeMiles(a, b) : null;
+      body.querySelector('#milesHint').innerHTML = road ? `Road ${fmt(road)} mi${l.miles_source === 'typed' ? ' · you typed yours' : ''}` : est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
       const u = body.querySelector('#useEst'); if (u) u.onclick = e => { e.preventDefault(); g('miles').value = est; };
       if (est && !g('miles').value && !id) g('miles').value = est;
     };
+    let typedMiles = l.miles_source === 'typed';
+    g('miles').addEventListener('input', () => { typedMiles = !!g('miles').value; });
     f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
+      if (S.dbVersion >= 18) rec.miles_source = typedMiles && rec.miles ? 'typed' : (l.miles_source === 'road' && num(rec.miles) === num(l.miles) ? 'road' : 'estimate');
       rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
       if (!rec.from_place || !rec.to_place) throw new Error('Pick where it started and ended.');
       if (!rec.miles) { const a = X().ll[rec.from_place], b = X().ll[rec.to_place]; if (a && b) rec.miles = Math.round(hav(a, b) * (rec.mode === 'Flight' ? 1 : 1.25)); }
@@ -673,10 +786,8 @@ function legForm({ id, trip, prefill, title } = {}) {
       for (const side of ['from', 'to']) {
         const code = rec[side + '_airport'] = rec[side + '_airport'] ? rec[side + '_airport'].toUpperCase() : null;
         if (code && !X().airport[code]) await save('airports', { code, name: code, place: rec[side + '_place'], latlong: (X().place[rec[side + '_place']] || {}).latlong || null });
-        rec[side + '_text'] = code ? `${code} – ${(X().airport[code] || {}).name || code}` : rec[side + '_place'];
       }
-      if (!rec.name) rec.name = rec.mode === 'Flight' && rec.from_airport ? `${rec.from_airport} → ${rec.to_airport}` : `To ${rec.to_place.split(',')[0]}`;
-      rec.date_confidence = rec.date ? (l.date_confidence && l.date === rec.date ? l.date_confidence : 'Exact') : 'No date';
+      if (!rec.date) rec.date_confidence = null; else if (!rec.date_confidence) rec.date_confidence = 'Exact';
       rec.id = id || newId();
       await save('legs', rec); toast('Saved'); closeSheet(); refresh();
     }); };
@@ -684,13 +795,13 @@ function legForm({ id, trip, prefill, title } = {}) {
 }
 
 function stayForm({ id, trip, prefill } = {}) {
-  const s = id ? D().stays.find(x => x.id === id) : Object.assign({ trip_id: trip || (F().current || {}).id || '', arrive: S.today, leave: addDays(S.today, 1), people: trip ? tripPeople(trip).filter(p => P0(p).kind !== 'group') : [S.focus] }, prefill || {});
+  const s = id ? D().stays.find(x => x.id === id) : Object.assign({ trip_id: trip || (F().current || {}).id || '', arrive: tripDay(trip || (F().current || {}).id), leave: addDays(tripDay(trip || (F().current || {}).id), 1), people: trip ? tripPeople(trip).filter(p => P0(p).kind !== 'group') : [S.focus] }, prefill || {});
   openSheet(id ? 'Edit stay' : 'Where you slept', `${datalists()}<form id="stayF">
     ${field({ k: 'place', label: 'Place', value: s.place, list: 'placesList', hint: placeHint })}
     <div class="two">${field({ k: 'arrive', label: 'First night', type: 'date', value: s.arrive })}${field({ k: 'leave', label: 'Morning you left', type: 'date', value: s.leave })}</div>
     <div class="two">${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(), value: s.trip_id })}${field({ k: 'cost', label: 'Cost ($)', type: 'number', value: s.cost })}</div>
     ${peoplePicker(s.people && s.people.length ? s.people : [S.focus])}
-    ${field({ k: 'confidence', label: 'Dates are', type: 'select', options: ['Logged', 'From flights/drives', 'Estimated', 'Logged live'], value: s.confidence || 'Logged' })}
+    <div class="two">${field({ k: 'confidence', label: 'Dates are', type: 'select', options: SURE, value: s.confidence || 'Exact' })}${field({ k: 'in_transit', label: 'Layover', type: 'check', text: 'Never left the airport', value: !!s.in_transit })}</div>
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: s.notes })}
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn danger" data-click="deleteStay" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#stayF');
@@ -717,10 +828,11 @@ function addressToPlace(a) {
 function placeForm({ id, prefill, after: then } = {}) {
   const p = id ? X().place[id] : Object.assign({}, prefill || {});
   const countries = D().countries.map(c => c.country).sort();
-  openSheet(id ? 'Edit place' : 'New place', `<form id="placeF">
+  openSheet(id ? 'Edit place' : 'New place', `${datalists()}<form id="placeF">
     <div class="two">${field({ k: 'city', label: 'City or town', value: p.city })}${field({ k: 'state', label: 'US state', value: p.state })}</div>
     ${field({ k: 'country', label: 'Country', type: 'select', options: [''].concat(countries), value: p.country })}
     ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82', hint: '<a href="#" id="useHere">Use where I am now</a>' })}
+    ${field({ k: 'parent', label: 'Inside a town? (optional)', value: p.parent, list: 'placesList', ph: 'For a spot like a church or a house: its town', hint: 'A spot keeps its own pin; its nights and stats count for the town.' })}
     ${id ? '' : field({ k: 'place', label: 'Name (optional)', value: p.place, ph: 'Leave blank for "City, State" or "City, Country"' })}
     <button class="btn" style="width:100%;margin-top:16px">Save place</button></form>`, body => {
     const f = body.querySelector('#placeF');
@@ -731,6 +843,7 @@ function placeForm({ id, prefill, after: then } = {}) {
     }); };
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
+      if (S.dbVersion >= 19) { if (rec.parent) { if (!X().place[rec.parent]) throw new Error(`"${rec.parent}" isn't one of your places.`); rec.kind = 'spot'; } else rec.kind = 'town'; } else delete rec.parent;
       if (!rec.country) throw new Error('Pick a country.');
       if (rec.latlong && !parseLL(rec.latlong)) throw new Error('The map spot should look like 38.83, -104.82');
       if (rec.country !== 'United States') rec.state = null;
@@ -743,8 +856,8 @@ function placeForm({ id, prefill, after: then } = {}) {
 }
 
 function storyForm({ id, trip, prefill } = {}) {
-  const s = id ? D().stories.find(x => x.id === id) : Object.assign({ date: S.today, trip_id: trip || (F().current || {}).id || '', people: [S.focus] }, prefill || {});
-  const legOpts = t => [['', '— none —']].concat((X().legsByTrip.get(t) || []).map(l => [l.id, `${l.name || l.to_place} (${l.date || '?'})`]));
+  const s = id ? D().stories.find(x => x.id === id) : Object.assign({ date: tripDay(trip || (F().current || {}).id), trip_id: trip || (F().current || {}).id || '', people: [S.focus] }, prefill || {});
+  const legOpts = t => [['', '— none —']].concat((X().legsByTrip.get(t) || []).map(l => [l.id, `${legName(l)} (${l.date || '?'})`]));
   const stayOpts = t => [['', '— none —']].concat((X().staysByTrip.get(t) || []).map(x => [x.id, `${x.place} (${x.arrive})`]));
   openSheet(id ? 'Edit story' : 'New story', `${datalists()}<form id="storyF">
     ${field({ k: 'title', label: 'Title', value: s.title, ph: 'The night the bus broke down' })}
@@ -800,8 +913,10 @@ function photoViewer(id) {
   const p = D().photos.find(x => x.id === id); if (!p) return;
   const t = X().trip[p.trip_id];
   openSheet(p.caption || 'Photo', `${img(p.path, '', 'style="width:100%;border-radius:12px"')}<p class="small muted">${niceDate(p.date)}${t ? ' · ' + esc(t.name) : ''}${p.place ? ' · ' + esc(p.place) : ''}</p>
-    <form id="capF">${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="row" style="margin-top:12px"><button class="btn grow">Save caption</button><button type="button" class="btn danger" data-click="deletePhoto" data-arg="${esc(id)}">Delete</button></div></form>`,
-    body => body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { await save('photos', { id, path: p.path, caption: e.target.caption.value.trim() }); closeSheet(); refresh(); }); });
+    <form id="capF">${datalists()}${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="two">${field({ k: 'place', label: 'Where', value: p.place, list: 'placesList' })}${field({ k: 'date', label: 'Day', type: 'date', value: p.date })}</div><div class="row" style="margin-top:12px"><button class="btn grow">Save caption</button><button type="button" class="btn danger" data-click="deletePhoto" data-arg="${esc(id)}">Delete</button></div></form>`,
+    body => body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { const f = e.target, place = f.place.value.trim();
+      if (place && !X().place[place]) throw new Error('Pick a place from the list, or add it under Places first.');
+      await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null }); closeSheet(); refresh(); }); });
 }
 
 // ------------------------------------------------------------------ I'm here
@@ -841,7 +956,7 @@ async function imHere() {
       }
       const y = D().stays.find(s => s.leave === today && s.place === rec.place && (s.people || []).some(p => who.includes(p)));
       if (y) await save('stays', Object.assign({}, y, { leave: tomorrow }));
-      else await save('stays', { id: newId(), trip_id: rec.trip_id, place: rec.place, arrive: today, leave: tomorrow, people: who, confidence: 'Logged live' });
+      else await save('stays', { id: newId(), trip_id: rec.trip_id, place: rec.place, arrive: today, leave: tomorrow, people: who, confidence: 'Exact' });
       toast(`Logged tonight in ${rec.place}`); closeAll(); refresh();
     }); };
   });
@@ -926,6 +1041,25 @@ function mountainsSheet() {
       ${[...ranges.keys()].map(r => `<details class="card" ${ranges.get(r).some(p => done.has(p.name)) ? 'open' : ''}><summary><b>${esc(r)}</b> <span class="muted small">${ranges.get(r).filter(p => done.has(p.name)).length}/${ranges.get(r).length}</span></summary><div class="list">${ranges.get(r).map(p => `<div class="item"><div class="grow tap" data-click="${first[p.name] ? 'editSummit' : 'newSummitPeak'}" data-arg="${esc(first[p.name] ? first[p.name].id : p.name)}"><div class="t">${done.has(p.name) ? '✅' : '⬜'} ${esc(p.name)}</div><div class="s">${fmt(p.ft)} ft${first[p.name] ? ' · ' + (niceDate(first[p.name].date) || 'climbed') : ''}</div></div>${!done.has(p.name) ? `<button class="icon" title="Want to climb" data-click="wantSummit" data-arg="${esc(p.name)}">${planned.has(p.name) ? '★' : '☆'}</button>` : ''}</div>`).join('')}</div></details>`).join('')}`;
   });
 }
+// Spots inside towns (a church, a friend's house) that still sit on their town's pin
+function spotsToPlace() { return D().places.filter(p => p.kind === 'spot' && p.parent && (!p.latlong || p.latlong === (X().place[p.parent] || {}).latlong)); }
+async function placeSpots() {
+  const list = spotsToPlace(); let moved = 0, n = 0;
+  for (const p of list) {
+    toast(`Looking up spots… ${++n} of ${list.length}`);
+    const town = X().ll[p.parent], name = p.place.split(',')[0];
+    try {
+      const vb = town ? `&viewbox=${town[1] - 1},${town[0] + 1},${town[1] + 1},${town[0] - 1}` : '';
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=en${vb}&q=${encodeURIComponent(name + ', ' + p.parent)}`);
+      let j = r.ok ? await r.json() : [];
+      if (!j.length) { const r2 = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=en${vb}&q=${encodeURIComponent(name)}`); j = r2.ok ? await r2.json() : []; }
+      // a hit more than 300 miles from the town is probably a different place with the same name
+      if (j.length && (!town || hav(town, [+j[0].lat, +j[0].lon]) < 300)) { await save('places', Object.assign({}, p, { latlong: `${(+j[0].lat).toFixed(5)}, ${(+j[0].lon).toFixed(5)}` })); moved++; }
+    } catch (e) { /* offline or busy: leave it */ }
+    await new Promise(res => setTimeout(res, 1100));   // the free map search asks for one lookup a second
+  }
+  toast(`Moved ${moved} of ${list.length} spots to where they are. The rest stay on their town's pin; you can move them in Fill in the gaps.`); refresh();
+}
 // find a mountain that isn't a 14er on the map (OpenStreetMap's free search), with its height when it has one
 async function lookupPeak(name) {
   try {
@@ -936,7 +1070,7 @@ async function lookupPeak(name) {
   } catch (e) { return null; }
 }
 function summitForm({ id, trip, prefill } = {}) {
-  const x = id ? D().summits.find(r => r.id === id) : Object.assign({ status: 'Climbed', date: S.today, trip_id: trip || '', people: trip ? tripPeople(trip).filter(p => !isGroup(p)) : [S.focus] }, prefill || {});
+  const x = id ? D().summits.find(r => r.id === id) : Object.assign({ status: 'Climbed', date: tripDay(trip), trip_id: trip || '', people: trip ? tripPeople(trip).filter(p => !isGroup(p)) : [S.focus] }, prefill || {});
   if (!x.people || !x.people.length) x.people = [S.focus];
   const known = uniq(FOURTEENERS.map(p => p.name).concat(D().summits.map(s => s.peak)));
   openSheet(id ? 'Edit summit' : 'Summit', `${datalists()}<datalist id="peakList">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist><form id="summitF">
@@ -1057,7 +1191,7 @@ function personHtml(id) {
     ${Q ? `<div class="section"><h3>${esc(p.name)}'s travel</h3></div><div class="grid">${statCard(fmt(Q.miles), 'miles')}${statCard(Q.visited.length, 'countries')}${statCard(Q.states50.length + '/50', 'states')}${statCard(fmt1(Q.miles / EARTH) + '×', 'around the Earth')}</div>` : ''}
     ${!isMe && c ? `<div class="section"><h3>With ${esc(P0(S.focus).name)}</h3></div>
       <div class="grid">${statCard(fmt(c.miles), 'miles together')}${statCard(c.trips, 'trips together')}${statCard(c.legs, 'flights & drives')}${statCard(countries.length, 'countries together')}</div>
-      <p class="small">First trip together ${niceDate(c.first) || '?'}; most recent ${niceDate(c.last) || '?'}.${longest ? ` Longest ride together: ${esc(longest.name || '')}, ${fmt(longest.miles)} mi.` : ''}${countries.length ? ` Countries: ${esc(countries.join(', '))}.` : ''}</p>
+      <p class="small">First trip together ${niceDate(c.first) || '?'}; most recent ${niceDate(c.last) || '?'}.${longest ? ` Longest ride together: ${esc(legName(longest))}, ${fmt(longest.miles)} mi.` : ''}${countries.length ? ` Countries: ${esc(countries.join(', '))}.` : ''}</p>
       <div id="yearsTogether"></div>` : ''}
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
@@ -1073,7 +1207,7 @@ function sharedStays(id) {
 }
 // people a group probably has: whoever is on at least half of the rows tagged with it
 function suggestMembers(gid) {
-  const rows = D().legs.concat(D().stays).filter(r => has(r, gid)); if (!rows.length) return [];
+  const rows = D().trips.filter(t => (t.groups || []).includes(gid)).map(t => ({ people: tripWho(t.id) })); if (!rows.length) return [];
   const n = {}; rows.forEach(r => (r.people || []).forEach(x => { if (x !== gid && !isGroup(x)) n[x] = (n[x] || 0) + 1; }));
   return Object.keys(n).filter(x => n[x] >= rows.length / 2);
 }
@@ -1081,13 +1215,13 @@ function personForm(id, kind) {
   const p = id ? X().person[id] : { kind: kind || 'person' };
   const mem = id && p.kind === 'group' ? ((p.members || []).length ? p.members : suggestMembers(id)) : [];
   const everyone = D().people.filter(x => x.kind !== 'group' && x.id !== id).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
-  const tagged = id && p.kind === 'group' ? D().legs.concat(D().stays).filter(r => has(r, id)).length : 0;
+  const tagged = id && p.kind === 'group' ? D().trips.filter(t => (t.groups || []).includes(id)).length : 0;
   openSheet(id ? 'Edit ' + (p.kind === 'group' ? 'group' : 'person') : kind === 'group' ? 'New group' : 'New person', `<form id="personF">${field({ k: 'name', label: 'Name', value: p.name, ph: kind === 'group' ? 'Family, Roommates, Church team…' : '' })}
     ${field({ k: 'kind', label: 'This is', type: 'select', options: [['person', 'A travel companion'], ['family', 'Family with their own login, map and stats'], ['group', 'A group of people (like Family or a team)']], value: p.kind })}
     <div data-show="group"><label>Who's in it</label><div class="pick" id="memberPick" data-skip>${everyone.map(x => `<label>${avatar(x.id, 24)}<input type="checkbox" name="members" value="${esc(x.id)}" ${mem.includes(x.id) ? 'checked' : ''}>${esc(x.name)}</label>`).join('')}</div>
       <div class="row" style="margin-top:6px" data-skip><input id="newMemberName" placeholder="Add someone new…"><button type="button" class="btn small ghost" data-click="addMember">Add</button></div>
       <p class="tiny muted" style="margin:6px 0 0">On any flight, drive or stay, tap the group to tick everyone in it at once. Each person still counts on their own.</p>
-      ${tagged ? `<label class="check" data-skip style="margin-top:8px"><input type="checkbox" id="tagPast"> Also add these people to the ${tagged} flights, drives and stays already marked ${esc(p.name)}</label>` : ''}</div>
+      ${tagged ? `<label class="check" data-skip style="margin-top:8px"><input type="checkbox" id="tagPast"> Also add these people to the ${tagged} trips already labeled ${esc(p.name)}</label>` : ''}</div>
     <div data-show="family">${field({ k: 'email', label: 'Email they sign in with', type: 'email', value: p.email })}</div>
     <div data-show="person family">${field({ k: 'birthday', label: 'Birthday', type: 'date', value: p.birthday })}</div>
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: p.notes })}
@@ -1104,9 +1238,9 @@ function personForm(id, kind) {
       try { await save('people', rec); }
       catch (err) { if (/members/.test(err.message)) throw new Error('Run update 14 in Supabase first, then save the group again.'); throw err; }
       const past = f.querySelector('#tagPast');
-      if (past && past.checked && rec.members.length) for (const t of ['legs', 'stays']) {
-        const rows = D()[t].filter(r => has(r, rec.id) && rec.members.some(m => !has(r, m))).map(r => ({ id: r.id, people: uniq((r.people || []).concat(rec.members)) }));
-        await saveMany(t, rows);
+      if (past && past.checked && rec.members.length) {
+        const trips = D().trips.filter(t => (t.groups || []).includes(rec.id) && rec.members.some(m => !tripWho(t.id).includes(m)));
+        if (trips.length) await saveMany('trips', trips.map(t => { const c = Object.assign({}, t, { people: uniq((t.people || []).concat(rec.members)) }); delete c.created_at; return c; }));
       }
       toast('Saved'); closeSheet(); refresh();
     }); };
@@ -1213,8 +1347,8 @@ function records(P) {
 }
 function topLists(P) {
   const routes = sumBy(P.flights.filter(l => l.from_airport && l.to_airport).map(l => ({ r: [l.from_airport, l.to_airport].sort().join(' ↔ ') })), o => o.r, () => 1).slice(0, 8);
-  const longF = P.flights.slice().sort((a, b) => num(b.miles) - num(a.miles)).slice(0, 8).map(l => [`${l.name} · ${yearOf(l.date)}`, num(l.miles)]);
-  const longR = P.legs.filter(l => !isFlight(l)).sort((a, b) => num(b.miles) - num(a.miles)).slice(0, 8).map(l => [`${l.name || l.to_place} · ${yearOf(l.date)}`, num(l.miles)]);
+  const longF = P.flights.slice().sort((a, b) => num(b.miles) - num(a.miles)).slice(0, 8).map(l => [`${legName(l)} · ${yearOf(l.date)}`, num(l.miles)]);
+  const longR = P.legs.filter(l => !isFlight(l)).sort((a, b) => num(b.miles) - num(a.miles)).slice(0, 8).map(l => [`${legName(l)} · ${yearOf(l.date)}`, num(l.miles)]);
   const bigT = P.trips.map(t => [t.name, tripMiles(t.id)]).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const flightsY = sumBy(P.flights.filter(l => isDate(l.date)), l => l.date.slice(0, 4), () => 1).slice(0, 8);
   const fancy = P.flights.filter(l => l.class === 'First' || l.class === 'Business');
@@ -1225,7 +1359,7 @@ function topLists(P) {
     <div class="card"><h3>Biggest trips</h3>${bars(bigT, { f: v => fmt(v) + ' mi' })}</div>
     <div class="card"><h3>Most flights in a year</h3>${bars(flightsY, { f: v => v + ' flights' })}</div>
     <div class="card"><h3>My airports</h3>${bars(aps, { f: v => v + '×' })}</div>
-    ${fancy.length ? `<div class="card"><h3>💺 First class</h3><div class="list">${fancy.map(l => `<div class="item"><div class="grow">${esc(l.name)} <span class="s">${niceDate(l.date)}</span></div><span class="chip gold">${esc(l.class)}</span></div>`).join('')}</div></div>` : ''}`;
+    ${fancy.length ? `<div class="card"><h3>💺 First class</h3><div class="list">${fancy.map(l => `<div class="item"><div class="grow">${esc(legName(l))} <span class="s">${niceDate(l.date)}</span></div><span class="chip gold">${esc(l.class)}</span></div>`).join('')}</div></div>` : ''}`;
 }
 function streaks(P) {
   let bh = 0, ba = 0, h = 0, a = 0, he = '', ae = '';
@@ -1263,13 +1397,12 @@ function countryDetail(name) {
 function placeDetail(name) {
   const p = X().place[name] || { place: name }, P = F(), nights = P.nights.filter(n => n.place === name);
   const trips = uniq(nights.map(n => n.trip).filter(Boolean)).map(id => X().trip[id]).filter(Boolean);
-  const stories = D().stories.filter(s => s.place === name), photos = D().photos.filter(ph => ph.place === name), pins = D().pins.filter(x => x.place === name);
+  const stories = D().stories.filter(s => s.place === name), photos = D().photos.filter(ph => ph.place === name);
   openSheet(name, `<div class="small muted">${esc([p.city, p.state, p.country].filter(Boolean).join(', '))}</div>
     <div class="grid" style="margin:10px 0">${statCard(fmt(nights.length), 'nights')}${statCard(trips.length, 'trips')}${statCard(niceDate(nights[0] && nights[0].d) || '–', 'first night')}${statCard(niceDate(nights.length ? nights[nights.length - 1].d : '') || '–', 'last night')}</div>
     <div class="row wrap" style="gap:8px"><button class="btn small ghost" data-click="storyAtPlace" data-arg="${esc(name)}">+ Story here</button><button class="btn small ghost" data-click="photosAtPlace" data-arg="${esc(name)}">+ Photos</button><button class="btn small ghost" data-click="editPlace" data-arg="${esc(name)}">Edit place</button></div>
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
-    ${trips.length ? `<div class="section"><h3>Trips</h3></div>${trips.map(tripCard).join('')}` : ''}
-    ${pins.length ? `<div class="section"><h3>Google Earth pins here</h3></div><div class="card small">${uniq(pins.map(x => x.name)).map(esc).join(' · ')}</div>` : ''}`);
+    ${trips.length ? `<div class="section"><h3>Trips</h3></div>${trips.map(tripCard).join('')}` : ''}`);
 }
 
 // ------------------------------------------------------------------ Wrapped
@@ -1289,7 +1422,7 @@ function wrapped(year) {
     { bg: '#c8402f', html: `<div class="k">You slept away from home</div><div class="big" data-count="${away}">0</div><div class="mid">nights</div><p>in ${Y.countries.length} countr${Y.countries.length === 1 ? 'y' : 'ies'}${Y.byState.length ? ` and ${Y.byState.length} US state${Y.byState.length === 1 ? '' : 's'}` : ''}.</p>` },
     firsts.length ? { bg: '#1baf7a', html: `<div class="k">Brand-new countries</div><div class="mid">${firsts.map(esc).join('<br>')}</div><p>First time ever. Welcome to the passport.</p>` } : null,
     top.length ? { bg: '#6250d6', html: `<div class="k">Your top places</div><div class="wlist">${top.map(([p, k], i) => `<div><span>${i + 1}</span>${esc(p.split(',')[0])} <small style="opacity:.7;font-weight:400">${k} n</small></div>`).join('')}</div>` } : null,
-    longest ? { bg: '#eb6834', html: `<div class="k">Longest ${isFlight(longest) ? 'flight' : 'drive'}</div><div class="mid">${esc(longest.name || longest.to_place)}</div><div class="big" data-count="${num(longest.miles)}">0</div><p>miles on ${niceDate(longest.date)}.</p>` } : null,
+    longest ? { bg: '#eb6834', html: `<div class="k">Longest ${isFlight(longest) ? 'flight' : 'drive'}</div><div class="mid">${esc(legName(longest))}</div><div class="big" data-count="${num(longest.miles)}">0</div><p>miles on ${niceDate(longest.date)}.</p>` } : null,
     comps.length ? { bg: '#d55181', html: `<div class="k">Your travel crew</div><div class="wlist">${comps.map(([p, m]) => `<div>${avatar(p, 48)} ${esc(P0(p).name)} <small style="opacity:.75;font-weight:400">${fmt(m)} mi</small></div>`).join('')}</div>` } : null,
     story ? { bg: '#8a6a4f', html: `<div class="k">A story from ${esc(year)}</div><div class="mid">${esc(story.title || '')}</div><p style="font-family:var(--serif)">${esc(String(story.body || '').slice(0, 260))}${String(story.body || '').length > 260 ? '…' : ''}</p>` } : null,
     photo.length ? { bg: '#1b1d22', html: `<div class="k">Snapshots</div><div class="polaroids" style="justify-content:center">${photo.slice(0, 3).map(p => `<div class="polaroid">${img(p.path)}<div>${esc(p.caption || '')}</div></div>`).join('')}</div>` } : null,
@@ -1314,7 +1447,7 @@ async function flyover(id) {
   const t = X().trip[id]; if (!t) return;
   const legs = orderLegs(X().legsByTrip.get(id) || []).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
   const stays = (X().staysByTrip.get(id) || []).filter(s => X().ll[s.place]).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
-  if (!legs.length && !stays.length) return toast('Add flights, drives or stays to fly this trip.', true);
+  if (!legs.length && !stays.length) return toast('Add flights, drives or stays to replay this trip.', true);
   // one timeline: on the same day the leg comes before the stay it lands at
   const ev = legs.map(x => ({ kind: 'leg', d: x.l.date || '', ...x })).concat(stays.map(s => ({ kind: 'stay', d: s.arrive, s })))
     .sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.kind === b.kind ? 0 : a.kind === 'leg' ? -1 : 1);
@@ -1349,6 +1482,20 @@ async function flyover(id) {
   const wait = ms => new Promise(res => setTimeout(res, ms));
   const card = box.querySelector('.fly-card'), hud = k => { $('#flyMiles').textContent = fmt(miles); if (k) $('#flyDate').textContent = niceDate(k); };
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // photos: each one is shown once, at the stop it belongs to (its night, else its place on that day)
+  const trip = (X().photosByTrip.get(id) || []).slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))), used = new Set();
+  const stopPhotos = s => { const out = trip.filter(p => !used.has(p.id) && (p.stay_id === s.id || (p.place === s.place && (!isDate(p.date) || (p.date >= s.arrive && p.date <= s.leave))) || (!p.place && !p.stay_id && isDate(p.date) && p.date >= s.arrive && p.date < s.leave))); out.forEach(p => used.add(p.id)); return out; };
+  const showStop = async (place, d, sub, phs, story) => {
+    const head = `<div class="k">${niceDate(d)}</div><b>${esc(String(place || '').split(',')[0])}</b><div class="s">${esc(String(place || '').split(',').slice(1).join(',').trim())}${sub ? ' · ' + esc(sub) : ''}</div>${story ? `<p>${esc(story.title || String(story.body || '').slice(0, 90))}</p>` : ''}`;
+    const show = phs.slice(0, 12);
+    if (!show.length) { card.innerHTML = head; card.classList.remove('hidden'); return wait(reduce ? 0 : 1700 + (story ? 1200 : 0)); }
+    for (let i = 0; i < show.length && !st.stop; i++) {
+      const ph = show[i];
+      card.innerHTML = `<div class="polaroid">${img(ph.path)}${ph.caption ? `<div>${esc(ph.caption)}</div>` : ''}</div>${head}${show.length > 1 ? `<div class="s">${i + 1} of ${show.length}</div>` : ''}`;
+      hydrateImages(card); card.classList.remove('hidden');
+      await wait(reduce ? 600 : i ? 1800 : 2600);
+    }
+  };
   for (const x of ev) {
     if (st.stop) return;
     if (x.kind === 'leg') {
@@ -1360,16 +1507,18 @@ async function flyover(id) {
       plane = { flight, at: a, icon: legEmoji(x.l) };
       if (ms) await anim(ms, k => { const c = gi(k); cam = c; plane.at = c; line.pts = walk ? walk.upTo(k).map(lonlat) : d3.range(0, k + 1e-9, Math.max(k / 40, .001)).map(gi).concat([c]); miles = m0 + num(x.l.miles) * k; hud(); });
       line.pts = walk ? road.map(lonlat) : d3.range(0, 1.0001, .025).map(gi); miles = m0 + num(x.l.miles); cam = b; plane = null; hud(); draw();
+      // got out somewhere without staying the night (a layover you left the airport for, a stop on a drive): show its photos
+      const here = x.l.to_place, sleeps = stays.some(s => s.place === here && s.arrive <= x.l.date && x.l.date <= s.leave);
+      const phs = here && !sleeps ? trip.filter(p => !used.has(p.id) && (p.leg_id === x.l.id || (p.place === here && p.date === x.l.date))) : [];
+      if (phs.length) { phs.forEach(p => used.add(p.id)); if (!dots.some(d => d[0] === b[0] && d[1] === b[1])) dots.push(b); draw(); await showStop(here, x.l.date, 'stopped here', phs, null); }
     } else {
       const s = x.s, c = lonlat(X().ll[s.place]), n = daysBetween(s.arrive, s.leave);
       if (!dots.some(d => d[0] === c[0] && d[1] === c[1])) dots.push(c);
       if (!reduce && d3.geoDistance(c, cam) > .001) { const ci = d3.geoInterpolate(cam, c); await anim(600, k => { cam = ci(k); }); }
       hud(s.arrive); draw();
       const story = D().stories.find(r => r.stay_id === s.id) || D().stories.find(r => r.trip_id === id && r.place === s.place);
-      const ph = D().photos.find(p => p.stay_id === s.id) || D().photos.find(p => p.trip_id === id && p.place === s.place);
-      card.innerHTML = `${ph ? `<div class="polaroid">${img(ph.path)}</div>` : ''}<div class="k">${niceDate(s.arrive)}</div><b>${esc(s.place.split(',')[0])}</b><div class="s">${esc(s.place.split(',').slice(1).join(',').trim())} · ${n} night${n === 1 ? '' : 's'}${s.confidence === 'In transit' ? ' · in transit' : ''}</div>${story ? `<p>${esc(story.title || String(story.body || '').slice(0, 90))}</p>` : ''}`;
-      hydrateImages(card); card.classList.remove('hidden');
-      await wait(reduce ? 0 : 1700 + (story || ph ? 1200 : 0));
+      const phs = stopPhotos(s);
+      await showStop(s.place, s.arrive, `${n} night${n === 1 ? '' : 's'}${s.in_transit ? ' · in transit' : ''}`, phs, story);
     }
   }
   if (st.stop) return;
@@ -1462,7 +1611,7 @@ async function drawMap(fit) {
     P.legs.filter(l => inY(l.date) && inT(l.trip_id)).forEach(l => {
       const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
       legLine(l, a, b, legStyle(l, { weight: isFlight(l) ? 1.6 : 2.6, opacity: .7, dashArray: isFlight(l) ? '4 4' : undefined }))
-        .bindPopup(`<b>${esc(l.name || '')}</b><br>${niceDate(l.date)} · ${fmt(l.miles)} mi<br>${esc((X().trip[l.trip_id] || {}).name || '')}<br>${(l.people || []).filter(p => p !== S.focus).map(p => esc(P0(p).name)).join(', ')}`).addTo(g);
+        .bindPopup(`<b>${esc(legName(l))}</b><br>${niceDate(l.date)} · ${fmt(l.miles)} mi<br>${esc((X().trip[l.trip_id] || {}).name || '')}<br>${(l.people || []).filter(p => p !== S.focus).map(p => esc(P0(p).name)).join(', ')}`).addTo(g);
     });
     mapLayers.routes = g.addTo(map);
   }
@@ -1531,7 +1680,7 @@ function startReplay() {
     const icon = legEmoji(l); if (icon !== st.icon) { st.icon = icon; plane.setIcon(L.divIcon({ className: 'plane-icon', html: icon, iconSize: [20, 20] })); }
     groundCountries(l).forEach(c => st.countries.add(c));
     $('#rpDate').textContent = niceDate(l.date);
-    $('#rpSub').textContent = `${l.name || l.to_place} · ${(X().trip[l.trip_id] || {}).name || ''} · ${st.countries.size} countries`;
+    $('#rpSub').textContent = `${legName(l)} · ${(X().trip[l.trip_id] || {}).name || ''} · ${st.countries.size} countries`;
     const dur = Math.max(160, Math.min(1400, 200 + Math.sqrt(num(l.miles)) * 12)) / st.speed, t0 = performance.now(), m0 = st.miles;
     const tick = t => {
       if (st.stop) return;
@@ -1638,7 +1787,7 @@ function startFamilyPaths() {
       const col = personColor(x.p), w = 2 + (on.length - 1 - k) * 1.5;
       x.P.legs.forEach(l => {
         const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
-        legLine(l, a, b, { color: col, weight: w, opacity: .75 }).bindTooltip(`${esc(x.p.name)}: ${esc(l.name || '')} · ${niceDate(l.date)}`).addTo(g);
+        legLine(l, a, b, { color: col, weight: w, opacity: .75 }).bindTooltip(`${esc(x.p.name)}: ${esc(legName(l))} · ${niceDate(l.date)}`).addTo(g);
       });
     });
     // crossings: same place, same night, at least one of them away from home; runs of nights merge into one star
@@ -1683,13 +1832,13 @@ function stopReplay() { if (replayState) { replayState.stop = true; replayState 
 function missingInfo() {
   const P = F(), g = [];
   g.push({ title: 'Trips with estimated or missing dates', items: P.trips.filter(t => (t.date_confidence && t.date_confidence !== 'Exact') || !isDate(t.start_date)).map(t => ({ label: t.name, sub: t.date_confidence || 'No dates', click: 'trip', arg: t.id })) });
-  g.push({ title: 'Flights and drives with no trip', items: P.legs.filter(l => !l.trip_id).map(l => ({ label: l.name || l.id, sub: l.date || '', click: 'editLeg', arg: l.id })) });
-  g.push({ title: 'Flights and drives with no miles', items: P.legs.filter(l => !num(l.miles) && !l.same_day).map(l => ({ label: l.name || l.id, sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
-  g.push({ title: 'Flights and drives with no date', items: P.legs.filter(l => !isDate(l.date)).map(l => ({ label: l.name || l.id, sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
-  g.push({ title: 'Estimated stays', items: P.stays.filter(s => s.confidence === 'Estimated').map(s => ({ label: s.place, sub: `${niceDate(s.arrive)} · ${(X().trip[s.trip_id] || {}).name || ''}`, click: 'editStay', arg: s.id })) });
+  g.push({ title: 'Flights and drives with no trip', items: P.legs.filter(l => !l.trip_id).map(l => ({ label: legName(l), sub: l.date || '', click: 'editLeg', arg: l.id })) });
+  g.push({ title: 'Flights and drives with no miles', items: P.legs.filter(l => !num(l.miles)).map(l => ({ label: legName(l), sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
+  g.push({ title: 'Flights and drives with no date', items: P.legs.filter(l => !isDate(l.date)).map(l => ({ label: legName(l), sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
+  g.push({ title: 'Stays with estimated dates', items: P.stays.filter(s => s.confidence && s.confidence !== 'Exact').map(s => ({ label: s.place, sub: `${niceDate(s.arrive)} · ${(X().trip[s.trip_id] || {}).name || ''}`, click: 'editStay', arg: s.id })) });
+  g.push({ title: 'Spots still on their town\'s pin', items: spotsToPlace().map(p => ({ label: p.place, sub: 'in ' + p.parent, click: 'editPlace', arg: p.place })) });
   g.push({ title: 'Places with no map spot', items: D().places.filter(p => !parseLL(p.latlong)).map(p => ({ label: p.place, sub: '', click: 'editPlace', arg: p.place })) });
   g.push({ title: 'People with no photo', items: companions(S.focus).filter(c => !P0(c.id).photo && P0(c.id).kind !== 'group').map(c => ({ label: P0(c.id).name, sub: `${fmt(c.miles)} mi together`, click: 'person', arg: c.id })) });
-  g.push({ title: 'Google Earth pins not matched to a place', items: D().pins.filter(p => !p.place).map(p => ({ label: p.name, sub: [p.folder, p.subfolder].filter(Boolean).join(' / '), click: 'pinToPlace', arg: p.id })) });
   return g.filter(x => x.items.length);
 }
 function moreSheet() {
@@ -1709,10 +1858,10 @@ function moreSheet() {
     <div class="section"><h3>Packing lists</h3><button class="btn small ghost" data-click="newPackItem">+ Item</button></div>
     <div class="card">${['Any'].concat(TRIP_TYPES).map(tt => { const it = D().packing.filter(p => p.trip_type === tt); return it.length ? `<div style="margin-bottom:10px"><b class="small">${esc(tt === 'Any' ? 'Every trip' : tt)}</b><div class="row wrap" style="gap:6px;margin-top:4px">${it.map(p => `<span class="chip gray">${esc(p.item)} <a href="#" data-click="deletePack" data-arg="${esc(p.id)}" style="text-decoration:none">✕</a></span>`).join('')}</div></div>` : ''; }).join('')}</div>
     <div class="section"><h3>Google Earth</h3></div>
-    <div class="card"><p class="small muted">Add a KML or KMZ from Google Earth. Its folders become map layers and its pins get matched to your places and trips.</p>
+    <div class="card"><p class="small muted">Add a KML or KMZ from Google Earth. Its folders become layers you can turn on in the map's panel.</p>
       <button class="btn small" data-click="importKml">Add a Google Earth file</button>
       <div class="list" style="margin-top:8px">${D().layers.map(l => `<div class="item"><div class="grow">🌍 ${esc(l.name)} <span class="s">${(l.geojson.features || []).length} features</span></div><button class="btn small danger" data-click="deleteLayer" data-arg="${esc(l.id)}">Remove</button></div>`).join('')}</div>
-      ${D().pins.length ? `<p class="small">${D().pins.length} pins · ${D().pins.filter(p => p.place).length} matched to places · ${D().pins.filter(p => p.trip_id).length} to trips</p>` : ''}</div>
+    ${spotsToPlace().length ? `<div class="section"><h3>Spots</h3></div><div class="card"><p class="small muted">${spotsToPlace().length} spots (like a church or a friend's house) are still sitting on their town's pin. This looks each one up on the map and moves it there; ones it can't find stay put.</p><button class="btn small" data-click="placeSpots">Put spots on the map</button></div>` : ''}
     <div class="section"><h3>Old app photos</h3></div>
     <div class="card"><p class="small muted">Pick the files from your old AppSheet folders (Trips_Images, Legs_Images…). Each one is matched to its trip or leg by file name.</p><button class="btn small ghost" data-click="importLegacy">Choose photos</button></div>
     <div class="section"><h3>Add to your lists</h3></div>
@@ -1745,7 +1894,7 @@ function homeForm(pid) {
     body => body.querySelector('#homeF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); r.place = await placeFor(r.place); if (!r.place || !r.from_date) throw new Error('Add the place and the date.'); await save('homes', { id: newId(), person_id: pid, place: r.place, from_date: r.from_date }); closeSheet(); refresh(); }); });
 }
 
-// Google Earth import: folders become layers, pins get matched to places (≤50 km) and trips
+// Google Earth import: its folders become map layers
 function kmlToFeatures(text) {
   const doc = new DOMParser().parseFromString(text, 'text/xml'), out = [];
   const kid = (el, name) => [...el.children].find(c => c.localName === name);
@@ -1760,22 +1909,6 @@ function kmlToFeatures(text) {
   walk(doc.documentElement, []);
   return out;
 }
-function matchPins(layerId, feats) {
-  const touched = {};
-  D().stays.forEach(s => (touched[s.place] = touched[s.place] || new Set()).add(s.trip_id));
-  D().legs.forEach(l => [l.from_place, l.to_place].forEach(p => (touched[p] = touched[p] || new Set()).add(l.trip_id)));
-  const words = s => new Set(String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !['the', 'and', 'trip', 'from', 'airport'].includes(w)));
-  return feats.filter(f => f.geometry.type === 'Point').map(f => {
-    const [lo, la] = f.geometry.coordinates, pr = f.properties;
-    let best = '', km = 1e9;
-    D().places.forEach(p => { const ll = X().ll[p.place]; if (!ll) return; const k = hav([la, lo], ll) * 1.609; if (k < km) { km = k; best = p.place; } });
-    const place = km <= 50 ? best : null;
-    const sub = words(pr.sub), score = t => (t.map_group && t.map_group === pr.folder ? 2 : 0) + [...words(t.name + ' ' + (t.place || ''))].filter(w => sub.has(w)).length;
-    const c = [...(touched[place] || [])].map(id => X().trip[id]).filter(Boolean).sort((a, b) => score(b) - score(a));
-    const trip = c.length === 1 || (c.length > 1 && score(c[0]) > score(c[1])) ? c[0].id : null;
-    return { id: newId(), layer_id: layerId, name: pr.name, folder: pr.folder, subfolder: pr.sub, latlong: `${la.toFixed(5)}, ${lo.toFixed(5)}`, notes: pr.description || null, place, trip_id: trip };
-  });
-}
 async function importKml(file) {
   let text;
   if (/\.kmz$/i.test(file.name)) { const zip = await JSZip.loadAsync(file), k = Object.keys(zip.files).find(n => /\.kml$/i.test(n)); if (!k) throw new Error('No .kml inside that .kmz'); text = await zip.files[k].async('string'); }
@@ -1783,9 +1916,7 @@ async function importKml(file) {
   toast('Reading the Google Earth file…');
   const feats = kmlToFeatures(text); if (!feats.length) throw new Error('No pins or lines found in that file.');
   const layer = await save('layers', { id: newId(), name: file.name.replace(/\.km[lz]$/i, ''), geojson: { type: 'FeatureCollection', features: feats } });
-  const pins = matchPins(layer.id, feats);
-  await saveMany('pins', pins);
-  toast(`${pins.length} pins: ${pins.filter(p => p.place).length} matched to places, ${pins.filter(p => p.trip_id).length} to trips`);
+  toast(`${feats.length} pins and lines added as map layers`);
   refresh();
 }
 // ------------------------------------------------------------------ backups
@@ -1809,6 +1940,14 @@ async function exportPhotos() {
 }
 // parents before children, so every reference already exists when a row lands
 const RESTORE_ORDER = ['countries', 'people', 'places', 'airports', 'trips', 'legs', 'stays', 'summits', 'stories', 'photos', 'documents', 'wishes', 'packing', 'packing_checks', 'homes', 'layers', 'pins'];
+// a backup made by an older version: bring its rows up to today's columns and words (same as update 16)
+const SURE_OLD = { 'Estimated dates': 'Estimated', 'Estimated length': 'Estimated', 'Estimated date': 'Estimated', 'Fixed year': 'Rough guess', Logged: 'Exact', 'From flights/drives': 'Exact', 'Logged live': 'Exact', Added: 'Exact', 'No date': null, 'No dates': null };
+function upgradeRow(t, r) {
+  if (t === 'legs') { delete r.same_day; if (r.date_confidence in SURE_OLD) r.date_confidence = SURE_OLD[r.date_confidence]; }
+  if (t === 'trips' && r.date_confidence in SURE_OLD) r.date_confidence = SURE_OLD[r.date_confidence];
+  if (t === 'stays') { if (r.confidence === 'In transit') { r.in_transit = true; r.confidence = 'Exact'; } else if (r.confidence in SURE_OLD) r.confidence = SURE_OLD[r.confidence]; }
+  return r;
+}
 async function restoreBackup(file) {
   let data; try { data = JSON.parse(await file.text()); } catch (e) { throw new Error('That file is not a Miles Traveled backup.'); }
   if (!data || !Array.isArray(data.trips) || !Array.isArray(data.legs)) throw new Error('That file is not a Miles Traveled backup.');
@@ -1817,6 +1956,7 @@ async function restoreBackup(file) {
   for (const t of RESTORE_ORDER) {
     const rows = Array.isArray(data[t]) ? data[t] : [];
     if (!rows.length || (S.missing || []).includes(t)) continue;
+    rows.forEach(r => upgradeRow(t, r));
     for (let i = 0; i < rows.length; i += 500) { toast(`Restoring ${t}…`); await db.upsertMany(t, rows.slice(i, i + 500)); }
   }
   await load(); refresh(); toast(`Restored ${fmt(n)} rows.`);
@@ -1828,7 +1968,7 @@ async function importLegacy(files) {
     const name = f.name.toLowerCase(), t = D().trips.find(x => base(x.photo) === name), l = D().legs.find(x => base(x.photo) === name);
     if (!t && !l) { skipped++; continue; }
     const blob = await shrink(f), pid = newId(), path = await db.upload(`legacy/${pid}-${f.name}`, blob);
-    await save('photos', { id: pid, path, trip_id: t ? t.id : l.trip_id, leg_id: l ? l.id : null, date: l ? l.date : t.start_date, caption: l ? l.name : null, people: l ? l.people : [] });
+    await save('photos', { id: pid, path, trip_id: t ? t.id : l.trip_id, leg_id: l ? l.id : null, date: l ? l.date : t.start_date, caption: l ? legName(l) : null, people: l ? l.people : [] });
     toast(`Imported ${++n}…`);
   }
   toast(`${n} old photos imported${skipped ? `, ${skipped} didn't match a trip or leg` : ''}`); refresh();
@@ -1842,9 +1982,10 @@ function pinToPlace(id) {
 
 // ------------------------------------------------------------------ add menu & actions
 function addMenu() {
-  openSheet('Add', `<div class="list">${[['imHere', '📍', "I'm here", 'Log tonight from your location'], ['newLeg', '✈︎', 'Flight or drive', 'Scan a boarding pass or pick places'], ['newStory', '✎', 'Story', 'Tie it to a trip, flight, stay or place'],
-    ['newStay', '🛏️', 'Stay', 'Where you slept'], ['newTrip', '🧳', 'Trip', 'With its flights, drives and stays'], ['newSummit', '⛰', 'Summit', 'A mountain you climbed, or one you want to'], ['addPhotos', '📸', 'Photos', 'For the current trip'], ['newPerson', '☺', 'Person', 'Someone you travel with'], ['newPlace', '📌', 'Place', 'A new spot on your map']]
-    .map(([c, e, t, s]) => `<div class="item tap" data-click="${c}" data-fresh="1"><span style="font-size:24px;width:34px;text-align:center">${e}</span><div class="grow"><div class="t">${t}</div><div class="s">${s}</div></div></div>`).join('')}</div>`);
+  const cur = F().current;
+  openSheet('Add', `<div class="list">${[['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next stop on ' + cur.name, 'Where you went next, and how', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add its places one stop at a time'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place']]
+    .map(([c, e, t, s, a]) => `<div class="item tap" data-click="${c}" ${a ? `data-arg="${esc(a)}"` : ''} data-fresh="1"><span style="font-size:24px;width:34px;text-align:center">${e}</span><div class="grow"><div class="t">${esc(t)}</div><div class="s">${s}</div></div></div>`).join('')}</div>
+    <div class="row wrap small" style="gap:12px;margin-top:12px">${cur ? '<a href="#" data-click="newTrip" data-fresh="1">+ Another trip</a>' : ''}<a href="#" data-click="newSummit" data-fresh="1">+ Summit</a><a href="#" data-click="newLeg" data-fresh="1">+ Flight or drive</a><a href="#" data-click="newStay" data-fresh="1">+ Night</a><a href="#" data-click="newPerson" data-fresh="1">+ Person</a><a href="#" data-click="newPlace" data-fresh="1">+ Place</a></div>`);
 }
 async function confirmDel(table, id, what, cleanup) {
   if (!confirm(`Delete ${what}? This can't be undone.`)) return;
@@ -1855,8 +1996,12 @@ const ACTIONS = {
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
   more: () => moreSheet(), addMenu: () => addMenu(), imHere: () => { closeAll(); imHere(); },
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
-  returnLeg: a => { const l = D().legs.find(x => x.id === a); if (l) legForm({ title: 'Return trip', trip: l.trip_id, prefill: { mode: l.mode, trip_id: l.trip_id, from_airport: l.to_airport, to_airport: l.from_airport, from_place: l.to_place, to_place: l.from_place, miles: l.miles, people: l.people, date: '', name: l.to_airport && l.from_airport ? `${l.to_airport} → ${l.from_airport}` : '' } }); },
-  dayByDay: a => { UI.dayScroll = null; dayByDay(a); }, dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
+  dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
+  dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
+    pickFiles(true, files => uploadPhotos(files, { trip_id: id, date: d, place, stay_id: st && st.trip_id === id && st.place === place ? st.id : null, people: tripWho(id).length ? tripWho(id) : [S.focus] }).then(() => { refresh(); dayByDay(id); })); },
+  nextStop: a => nextStop(a), backHome: a => { const { last } = tripStops(a); nextStop(a, { to: homeOn(last.date), nights: 0, title: 'Back home' }); },
+  fillGap: a => { const [id, from, to, d] = a.split('|'); nextStop(id, { from, to, date: d || null, nights: 0, title: 'Fill the gap' }); },
+  moveLeg: a => submit(() => moveLeg(a)), dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
   newStay: a => stayForm({ trip: a }), editStay: a => stayForm({ id: a }), newStory: a => storyForm({ trip: a }), editStory: a => storyForm({ id: a }),
   storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), editPlace: a => placeForm({ id: a }), pinToPlace: a => pinToPlace(a),
   newPerson: () => personForm(), newGroup: () => personForm(null, 'group'), editPerson: a => personForm(a),
@@ -1877,6 +2022,7 @@ const ACTIONS = {
   mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
   wantSummit: a => summitForm({ prefill: { peak: a, status: 'Want to climb', date: null } }),
   planHike: () => tripForm(null, { trip_type: 'Hike', status: 'Planned' }), deleteSummit: a => confirmDel('summits', a, 'this summit'),
+  placeSpots: () => submit(placeSpots),
   deleteLeg: a => confirmDel('legs', a, 'this flight or drive'), deleteStay: a => confirmDel('stays', a, 'this stay'), deleteStory: a => confirmDel('stories', a, 'this story'),
   deletePhoto: a => { const p = D().photos.find(x => x.id === a); confirmDel('photos', a, 'this photo', () => db.removeFile(p.path)); },
   deleteDoc: a => confirmDel('documents', a, 'this document'), deletePerson: a => confirmDel('people', a, 'this person'), deleteHome: a => submit(async () => { await remove('homes', a); refresh(); }),
@@ -1897,7 +2043,7 @@ const ACTIONS = {
   shareStays: a => submit(async () => { const st = sharedStays(a); await saveMany('stays', st.map(s => Object.assign({}, s, { people: uniq((s.people || []).concat(a)) }))); toast(`Added ${P0(a).name} to ${st.length} stays`); refresh(); }),
   addLegRow: () => $('#legRows').insertAdjacentHTML('beforeend', legRowHtml()), addStayRow: () => $('#stayRows').insertAdjacentHTML('beforeend', stayRowHtml()),
   removeRow: (a, el) => el.closest('.leg-row').remove(),
-  exportJson: () => { downloadBlob(new Blob([JSON.stringify(S.D, null, 1)], { type: 'application/json' }), `miles-traveled-${S.today}.json`); setLastBackup(); refresh(); },
+  exportJson: () => { downloadBlob(new Blob([JSON.stringify(plainData(), null, 1)], { type: 'application/json' }), `miles-traveled-${S.today}.json`); setLastBackup(); refresh(); },
   exportPhotos: () => submit(exportPhotos),
   restoreBackup: () => pickFiles(false, files => submit(() => restoreBackup(files[0])), '.json,application/json'),
   setPassword: () => {
@@ -1924,7 +2070,7 @@ document.addEventListener('change', e => {
   });
   if (el.closest('#timelineCard') && el.tagName === 'SELECT') { $('#timelineCard').innerHTML = timeline(F(), el.value); }
 });
-document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => go(b.dataset.page));
+document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => go(b.dataset.page === 'you' ? (['stats', 'people', 'stories'].includes(UI.youPage) ? UI.youPage : 'stats') : b.dataset.page));
 $('#sheetClose').onclick = closeAll; $('#sheetBack').onclick = closeSheet;
 // close when tapping the dark area outside the sheet, but only if the press also started there,
 // so dragging to select text and letting go outside the sheet doesn't close it

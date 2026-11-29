@@ -31,7 +31,9 @@ create table if not exists places (
   place text primary key,
   city text, state text,
   country text references countries(country) on update cascade,
-  latlong text
+  latlong text,
+  kind text default 'town',                     -- town, or a spot inside one (a church, a friend's house)
+  parent text references places(place) on update cascade on delete set null   -- a spot's town
 );
 
 create table if not exists airports (
@@ -50,6 +52,8 @@ create table if not exists trips (
   trip_type text, status text default 'Done',
   organization text, notes text, map_group text,
   other_cost numeric, photo text,
+  people text[] default '{}',                   -- who went (rows below only list people when they differ)
+  groups text[] default '{}',                   -- group labels, like WR Team
   created_at timestamptz default now()
 );
 
@@ -58,11 +62,12 @@ create table if not exists legs (
   trip_id text references trips(id) on delete set null,
   mode text not null default 'Flight',
   date date, end_date date,
-  same_day boolean default false,
   from_text text, from_place text references places(place) on update cascade,
   to_text text, to_place text references places(place) on update cascade,
   from_airport text, to_airport text,
   miles numeric,
+  miles_source text,                            -- typed (yours), estimate (straight line), road (from the road route)
+  seq int,                                      -- order among legs on the same day (set with the arrows)
   people text[] default '{}',                   -- people.id of everyone on this leg
   date_confidence text, notes text, photo text, name text, map_group text,
   class text, cost numeric, flight_no text,
@@ -76,7 +81,9 @@ create table if not exists stays (
   arrive date not null,
   leave date not null,                           -- the morning you left (not a night)
   people text[] default '{}',
-  confidence text, notes text, cost numeric,
+  confidence text,                              -- how sure: Exact, Estimated, Rough guess
+  in_transit boolean default false,             -- a layover night: never left the airport
+  notes text, cost numeric,
   created_at timestamptz default now(),
   check (leave > arrive)
 );
@@ -168,6 +175,10 @@ create table if not exists routes (
   created_at timestamptz default now()
 );
 
+-- Each data update records its number here, so the app can say which update to run next.
+create table if not exists app_settings (key text primary key, value text);
+insert into app_settings (key, value) values ('schema_version', '21') on conflict do nothing;
+
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.
 create or replace function is_member() returns boolean
@@ -226,6 +237,9 @@ create policy family_all on pins for all to authenticated using (is_member()) wi
 alter table summits enable row level security;
 drop policy if exists family_all on summits;
 create policy family_all on summits for all to authenticated using (is_member()) with check (is_member());
+alter table app_settings enable row level security;
+drop policy if exists family_all on app_settings;
+create policy family_all on app_settings for all to authenticated using (is_member()) with check (is_member());
 alter table routes enable row level security;
 drop policy if exists family_all on routes;
 create policy family_all on routes for all to authenticated using (is_member()) with check (is_member());
