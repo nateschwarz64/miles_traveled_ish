@@ -280,3 +280,6 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .route .hop::before { content: ''; position: absolute; left: 12px; top: -6px; bottom: -6px; border-left: 2px dotted var(--line); z-index: 0; }
 .route .hop .dot { position: relative; z-index: 1; background: var(--card, #fff); }
 .route .gap { color: #b5651d; }
+.day-photos { display: flex; gap: 6px; overflow-x: auto; margin: 6px 0; }
+.day-photos span { flex: 0 0 64px; cursor: pointer; }
+.day-photos img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; display: block; background: var(--line); }
