@@ -262,3 +262,5 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 
 .road-note { position: absolute; left: 10px; bottom: 10px; z-index: 500; background: rgba(255,255,255,.92); color: #333; font-size: 12px; padding: 4px 9px; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.2); pointer-events: none; }
 .road-note.hidden { display: none; }
+.pick.groups { margin-bottom: 6px; }
+.pick.groups label { border-style: dashed; }

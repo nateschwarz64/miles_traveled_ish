@@ -11,6 +11,7 @@ create table if not exists people (
   color text,
   birthday date,
   notes text,
+  members text[] default '{}',                  -- for a group: people.id of everyone in it
   created_at timestamptz default now()
 );
 

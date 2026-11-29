@@ -451,7 +451,7 @@ function tripHtml(id) {
       ${cost ? statCard('$' + fmt(cost), `$${fmt1(miles ? cost / miles : 0)}/mile · $${fmt(nightsN ? cost / nightsN : 0)}/night`) : ''}</div>
     ${t.notes ? `<p class="small muted">${esc(t.notes)}</p>` : ''}
     <div class="row wrap" style="gap:8px;margin:12px 0">
-      <button class="btn small" data-click="editTrip" data-arg="${esc(id)}">Edit</button><button class="btn small" data-click="dayByDay" data-arg="${esc(id)}">📅 Day by day</button><button class="btn small ghost" data-click="newLeg" data-arg="${esc(id)}">+ Flight/drive</button>
+      <button class="btn small" data-click="editTrip" data-arg="${esc(id)}">✎ Edit name &amp; dates</button><button class="btn small" data-click="dayByDay" data-arg="${esc(id)}">📅 Day by day</button><button class="btn small ghost" data-click="newLeg" data-arg="${esc(id)}">+ Flight/drive</button>
       <button class="btn small ghost" data-click="newStay" data-arg="${esc(id)}">+ Stay</button><button class="btn small ghost" data-click="newStory" data-arg="${esc(id)}">+ Story</button><button class="btn small gold" data-click="flyover" data-arg="${esc(id)}">🎬 Fly this trip</button>
       <button class="btn small ghost" data-click="addPhotos" data-arg="${esc(id)}">+ Photos</button><button class="btn small ghost" data-click="mapTrip" data-arg="${esc(id)}">Big map</button></div>
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
@@ -490,18 +490,35 @@ function readForm(root) {
   return out;
 }
 // tap faces to say who was there; type a new name to add someone
+const isGroup = id => P0(id).kind === 'group';
+const membersOf = id => (P0(id).members || []).filter(m => X().person[m]);
+const pickChip = (id, on) => `<label>${avatar(id, 24)}<input type="checkbox" name="people" value="${esc(id)}" ${on ? 'checked' : ''}>${esc(P0(id).name)}</label>`;
 function peoplePicker(selected = []) {
-  const ids = uniq(selected.concat(X().family.map(p => p.id)).concat(companions(S.focus).slice(0, 14).map(c => c.id)));
-  return `<label>Who was there</label><div class="pick" id="peoplePick">${ids.map(id => `<label>${avatar(id, 24)}<input type="checkbox" name="people" value="${esc(id)}" ${selected.includes(id) ? 'checked' : ''}>${esc(P0(id).name)}</label>`).join('')}</div>
+  const ids = uniq(selected.concat(X().family.map(p => p.id)).concat(companions(S.focus).map(c => c.id))).filter(id => !isGroup(id)).slice(0, Math.max(16, selected.length));
+  // groups: tapping one ticks everyone in it (each still counts as themselves), and tags the group too
+  const groups = uniq(selected.filter(isGroup).concat(D().people.filter(p => p.kind === 'group' && (p.members || []).length).map(p => p.id)));
+  return `<label>Who was there</label>${groups.length ? `<div class="pick groups" id="groupPick">${groups.map(id => `<label title="${esc(membersOf(id).map(m => P0(m).name).join(', '))}"><span class="av" style="width:24px;height:24px;font-size:12px">👥</span><input type="checkbox" name="people" value="${esc(id)}" data-group="${esc(id)}" ${selected.includes(id) ? 'checked' : ''}>${esc(P0(id).name)}</label>`).join('')}</div>` : ''}
+    <div class="pick" id="peoplePick">${ids.map(id => pickChip(id, selected.includes(id))).join('')}</div>
     <div class="row" style="margin-top:6px" data-skip><input id="newPersonName" placeholder="Add someone else…" list="peopleList"><button type="button" class="btn small ghost" data-click="addPickPerson">Add</button></div>`;
 }
 async function addPickPerson() {
   const inp = $('#newPersonName'), name = inp.value.trim(); if (!name) return;
   let p = D().people.find(x => x.name.toLowerCase() === name.toLowerCase());
-  if (!p) p = await save('people', { id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3), name, kind: /team|group|family/i.test(name) ? 'group' : 'person' });
+  if (!p) p = await save('people', { id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3), name, kind: 'person' });
+  if (p.kind === 'group') { const g = $(`#groupPick input[value="${CSS.escape(p.id)}"]`); if (g) { g.checked = true; tickGroup(g); inp.value = ''; return; } }
   if (!$(`#peoplePick input[value="${CSS.escape(p.id)}"]`)) $('#peoplePick').insertAdjacentHTML('beforeend', `<label>${avatar(p, 24)}<input type="checkbox" name="people" value="${esc(p.id)}" checked>${esc(p.name)}</label>`);
   else $(`#peoplePick input[value="${CSS.escape(p.id)}"]`).checked = true;
   inp.value = ''; hydrateImages($('#peoplePick'));
+}
+// a group chip was tapped: tick or untick its members along with it (adding faces that aren't shown yet)
+function tickGroup(el) {
+  const box = el.closest('form') || document;
+  const otherOn = new Set([...box.querySelectorAll('[data-group]:checked')].filter(g => g !== el).flatMap(g => membersOf(g.value)));
+  membersOf(el.value).forEach(m => {
+    let cb = box.querySelector(`#peoplePick input[value="${CSS.escape(m)}"]`);
+    if (!cb && el.checked) { box.querySelector('#peoplePick').insertAdjacentHTML('beforeend', pickChip(m, true)); cb = box.querySelector(`#peoplePick input[value="${CSS.escape(m)}"]`); hydrateImages(box.querySelector('#peoplePick')); }
+    if (cb && (el.checked || (!otherOn.has(m) && m !== S.focus))) cb.checked = el.checked; // unticking a group never unticks you
+  });
 }
 function datalists() {
   return `<datalist id="placesList">${D().places.map(p => `<option value="${esc(p.place)}">`).join('')}</datalist>
@@ -869,8 +886,8 @@ function familyFrames(metric) {
 }
 function renderPeople() {
   const el = $('#page-people'), me = P0(S.focus), comps = companions(S.focus);
-  const fam = X().family, people = comps.filter(c => P0(c.id).kind !== 'group'), groups = comps.filter(c => P0(c.id).kind === 'group');
-  el.innerHTML = `<div class="row between"><h1>People</h1><button class="btn small" data-click="newPerson">+ Person</button></div>
+  const fam = X().family, people = comps.filter(c => P0(c.id).kind !== 'group'), groups = comps.filter(c => P0(c.id).kind === 'group'), allGroups = D().people.filter(p => p.kind === 'group').sort((a, b) => a.name.localeCompare(b.name));
+  el.innerHTML = `<div class="row between"><h1>People</h1><div class="row" style="gap:6px"><button class="btn small ghost" data-click="newGroup">+ Group</button><button class="btn small" data-click="newPerson">+ Person</button></div></div>
     <div class="section"><h2>Who ${esc(me.name)} travels with</h2></div>
     <div class="card"><div class="seg" style="margin-bottom:10px">${[['miles', 'Miles together'], ['trips', 'Trips together'], ['legs', 'Flights & drives']].map(([k, l]) => `<button class="${UI.raceMetric === k ? 'on' : ''}" data-click="raceMetric" data-arg="${k}">${l}</button>`).join('')}</div><div id="race"></div>
       <p class="tiny muted" style="margin:8px 0 0">Cumulative ${UI.raceMetric === 'miles' ? 'miles' : UI.raceMetric} with each person, year by year. Add faces by tapping someone below.</p></div>
@@ -881,7 +898,7 @@ function renderPeople() {
       `<div class="card"><b>👨‍👩‍👧 Family profiles</b><p class="small muted">Tap someone below and mark them as family. They get their own map, stats and Wrapped, a login with their email, and you can race each other on miles and countries.</p></div>`}
     <div class="section"><h2>Travel companions</h2><span class="kicker">${people.length}</span></div>
     <div class="people-grid">${people.map(c => `<div class="person" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 64)}<div class="n">${esc(P0(c.id).name)}</div><div class="s mono">${fmt(c.miles)} mi · ${c.trips} trip${c.trips === 1 ? '' : 's'}</div></div>`).join('') || '<div class="empty">Tag people on flights and drives to see them here.</div>'}</div>
-    ${groups.length ? `<div class="section"><h2>Teams and groups</h2></div><div class="card list">${groups.map(c => `<div class="item tap" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 32)}<div class="grow"><div class="t">${esc(P0(c.id).name)}</div><div class="s">${c.trips} trips · since ${yearOf(c.first) || '?'}</div></div><b class="mono">${fmt(c.miles)} mi</b></div>`).join('')}</div>` : ''}
+    ${allGroups.length ? `<div class="section"><h2>Groups</h2><button class="btn small ghost" data-click="newGroup">+ Group</button></div><div class="card list">${allGroups.map(g => { const c = groups.find(x => x.id === g.id) || { trips: 0, miles: 0 }, m = membersOf(g.id); return `<div class="item tap" data-click="person" data-arg="${esc(g.id)}">${avatar(g.id, 32)}<div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${m.length ? esc(m.map(x => P0(x).name).join(', ')) : 'Tap to add who\'s in it'}${c.trips ? ` · ${c.trips} trips` : ''}</div></div>${c.miles ? `<b class="mono">${fmt(c.miles)} mi</b>` : ''}</div>`; }).join('')}</div>` : ''}
     ${fam.filter(p => p.id !== S.focus).length ? '' : ''}`;
   race($('#race'), raceFrames(S.focus, UI.raceMetric), { unit: UI.raceMetric === 'miles' ? 'mi' : UI.raceMetric === 'trips' ? 'trips' : 'legs' });
   if (fam.length > 1) race($('#famRace'), familyFrames(UI.famMetric || 'miles'), { unit: UI.famMetric === 'countries' ? 'countries' : 'mi', top: fam.length });
@@ -908,6 +925,7 @@ function personHtml(id) {
       <div class="small muted">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' : 'Travel companion'}${p.email ? ' · ' + esc(p.email) : ''}</div>
       <div class="row wrap" style="gap:6px;margin-top:8px"><button class="btn small ghost" data-click="facePhoto" data-arg="${esc(id)}">📷 ${p.photo ? 'Change' : 'Add'} photo</button><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Edit</button>
       ${p.kind === 'family' && id !== S.focus ? `<button class="btn small gold" data-click="focus" data-arg="${esc(id)}">View as ${esc(p.name)}</button>` : ''}</div></div></div>
+    ${p.kind === 'group' ? `<div class="section"><h3>Who's in it</h3><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Change</button></div>${membersOf(id).length ? `<div class="people-grid">${membersOf(id).map(m => `<div class="person" data-click="person" data-arg="${esc(m)}">${avatar(m, 56)}<div class="n">${esc(P0(m).name)}</div></div>`).join('')}</div>` : '<div class="empty">No one yet. Tap Change to pick who\'s in this group.</div>'}` : ''}
     ${Q ? `<div class="section"><h3>${esc(p.name)}'s travel</h3></div><div class="grid">${statCard(fmt(Q.miles), 'miles')}${statCard(Q.visited.length, 'countries')}${statCard(Q.states50.length + '/50', 'states')}${statCard(fmt1(Q.miles / EARTH) + '×', 'around the Earth')}</div>` : ''}
     ${!isMe && c ? `<div class="section"><h3>With ${esc(P0(S.focus).name)}</h3></div>
       <div class="grid">${statCard(fmt(c.miles), 'miles together')}${statCard(c.trips, 'trips together')}${statCard(c.legs, 'flights & drives')}${statCard(countries.length, 'countries together')}</div>
@@ -924,19 +942,44 @@ function sharedStays(id) {
   const trips = new Set(D().legs.filter(l => has(l, id) && l.trip_id).map(l => l.trip_id));
   return D().stays.filter(s => trips.has(s.trip_id) && has(s, S.focus) && !has(s, id));
 }
-function personForm(id) {
-  const p = id ? X().person[id] : { kind: 'person' };
-  openSheet(id ? 'Edit person' : 'New person', `<form id="personF">${field({ k: 'name', label: 'Name', value: p.name })}
-    ${field({ k: 'kind', label: 'Who they are', type: 'select', options: [['family', 'Family (own profile and login)'], ['person', 'Travel companion'], ['group', 'Team or group']], value: p.kind })}
-    ${field({ k: 'email', label: 'Email (family only, for signing in)', type: 'email', value: p.email })}
-    ${field({ k: 'birthday', label: 'Birthday', type: 'date', value: p.birthday })}
+// people a group probably has: whoever is on at least half of the rows tagged with it
+function suggestMembers(gid) {
+  const rows = D().legs.concat(D().stays).filter(r => has(r, gid)); if (!rows.length) return [];
+  const n = {}; rows.forEach(r => (r.people || []).forEach(x => { if (x !== gid && !isGroup(x)) n[x] = (n[x] || 0) + 1; }));
+  return Object.keys(n).filter(x => n[x] >= rows.length / 2);
+}
+function personForm(id, kind) {
+  const p = id ? X().person[id] : { kind: kind || 'person' };
+  const mem = id && p.kind === 'group' ? ((p.members || []).length ? p.members : suggestMembers(id)) : [];
+  const everyone = D().people.filter(x => x.kind !== 'group' && x.id !== id).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
+  const tagged = id && p.kind === 'group' ? D().legs.concat(D().stays).filter(r => has(r, id)).length : 0;
+  openSheet(id ? 'Edit ' + (p.kind === 'group' ? 'group' : 'person') : kind === 'group' ? 'New group' : 'New person', `<form id="personF">${field({ k: 'name', label: 'Name', value: p.name, ph: kind === 'group' ? 'Family, Roommates, Church team…' : '' })}
+    ${field({ k: 'kind', label: 'This is', type: 'select', options: [['person', 'A travel companion'], ['family', 'Family with their own login, map and stats'], ['group', 'A group of people (like Family or a team)']], value: p.kind })}
+    <div data-show="group"><label>Who's in it</label><div class="pick" id="memberPick" data-skip>${everyone.map(x => `<label>${avatar(x.id, 24)}<input type="checkbox" name="members" value="${esc(x.id)}" ${mem.includes(x.id) ? 'checked' : ''}>${esc(x.name)}</label>`).join('')}</div>
+      <div class="row" style="margin-top:6px" data-skip><input id="newMemberName" placeholder="Add someone new…"><button type="button" class="btn small ghost" data-click="addMember">Add</button></div>
+      <p class="tiny muted" style="margin:6px 0 0">On any flight, drive or stay, tap the group to tick everyone in it at once. Each person still counts on their own.</p>
+      ${tagged ? `<label class="check" data-skip style="margin-top:8px"><input type="checkbox" id="tagPast"> Also add these people to the ${tagged} flights, drives and stays already marked ${esc(p.name)}</label>` : ''}</div>
+    <div data-show="family">${field({ k: 'email', label: 'Email they sign in with', type: 'email', value: p.email })}</div>
+    <div data-show="person family">${field({ k: 'birthday', label: 'Birthday', type: 'date', value: p.birthday })}</div>
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: p.notes })}
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id && id !== (S.me || {}).id ? `<button type="button" class="btn danger" data-click="deletePerson" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
-    body.querySelector('#personF').onsubmit = e => { e.preventDefault(); submit(async () => {
+    const f = body.querySelector('#personF'), kindSel = f.querySelector('[name=kind]');
+    const show = () => f.querySelectorAll('[data-show]').forEach(d => d.style.display = d.dataset.show.split(' ').includes(kindSel.value) ? '' : 'none');
+    kindSel.addEventListener('change', show); show();
+    f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(e.target); if (!rec.name) throw new Error('Add a name.');
       if (rec.kind !== 'family') rec.email = rec.email || null;
+      if (rec.kind === 'group') { rec.members = [...f.querySelectorAll('#memberPick input:checked')].map(i => i.value); rec.birthday = null; }
+      else if (p.kind === 'group') rec.members = [];
       rec.id = id || rec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3);
-      await save('people', rec); toast('Saved'); closeSheet(); refresh();
+      try { await save('people', rec); }
+      catch (err) { if (/members/.test(err.message)) throw new Error('Run update 14 in Supabase first, then save the group again.'); throw err; }
+      const past = f.querySelector('#tagPast');
+      if (past && past.checked && rec.members.length) for (const t of ['legs', 'stays']) {
+        const rows = D()[t].filter(r => has(r, rec.id) && rec.members.some(m => !has(r, m))).map(r => ({ id: r.id, people: uniq((r.people || []).concat(rec.members)) }));
+        await saveMany(t, rows);
+      }
+      toast('Saved'); closeSheet(); refresh();
     }); };
   });
 }
@@ -1674,7 +1717,15 @@ const ACTIONS = {
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); }, dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
   newStay: a => stayForm({ trip: a }), editStay: a => stayForm({ id: a }), newStory: a => storyForm({ trip: a }), editStory: a => storyForm({ id: a }),
   storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), editPlace: a => placeForm({ id: a }), pinToPlace: a => pinToPlace(a),
-  newPerson: () => personForm(), editPerson: a => personForm(a), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus),
+  newPerson: () => personForm(), newGroup: () => personForm(null, 'group'), editPerson: a => personForm(a),
+  addMember: () => submit(async () => {
+    const inp = $('#newMemberName'), name = inp.value.trim(); if (!name) return;
+    let p = D().people.find(x => x.name.toLowerCase() === name.toLowerCase() && x.kind !== 'group');
+    if (!p) p = await save('people', { id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3), name, kind: 'person' });
+    const cb = $(`#memberPick input[value="${CSS.escape(p.id)}"]`);
+    if (cb) cb.checked = true; else $('#memberPick').insertAdjacentHTML('beforeend', `<label>${avatar(p, 24)}<input type="checkbox" name="members" value="${esc(p.id)}" checked>${esc(p.name)}</label>`);
+    inp.value = '';
+  }), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus),
   addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current || {}).id || null, people: [S.focus] }).then(refresh)),
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
@@ -1720,6 +1771,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.group) tickGroup(el);
   if (el.dataset.change === 'pack') submit(async () => {
     const ex = D().packing_checks.find(c => c.trip_id === el.dataset.trip && c.item_id === el.dataset.item);
     if (el.checked && !ex) await save('packing_checks', { id: newId(), trip_id: el.dataset.trip, item_id: el.dataset.item });
