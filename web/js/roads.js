@@ -83,20 +83,28 @@ export function watchLine(l, a, b, poly) {
 // queue up routes for a set of legs (ends already found), e.g. everything on the map
 export function prefetch(items) { items.forEach(([l, a, b]) => { if (a && b && isRoad(l)) { const k = routeKey(a, b); if (!routes.has(k)) want(k, a, b); } }); }
 export const pending = () => queue.length;
-let listener = null;
+let listener = null, progress = null;
 export const onRoutes = fn => { listener = fn; };
+// fn({ left, saving }) after each lookup, so the map can say it's still working (and whether routes are being kept)
+export const onProgress = fn => { progress = fn; };
+const tell = () => { if (progress) try { progress({ left: queue.length + (busy ? 1 : 0), saving: !!store }); } catch (e) { /* map gone */ } };
 
 function want(k, a, b) {
   if (queued.has(k) || hav(a, b) < 0.3) return;
-  queued.add(k); queue.push({ k, a, b });
+  queued.add(k); queue.push({ k, a, b, tries: 0 });
   if (!busy) pump();
 }
 async function pump() {
   busy = true;
   while (queue.length) {
-    const { k, a, b } = queue.shift();
+    const job = queue.shift(), { k, a, b } = job;
+    tell();
     let pts;
-    try { pts = await fetchRoute(a, b); } catch (e) { queued.delete(k); lines.delete(k); continue; } // offline or router down: try again next load
+    try { pts = await fetchRoute(a, b); } catch (e) {
+      // router busy or a blip: back of the line and try again a bit later; after 3 tries, wait for the next load
+      if (++job.tries < 3) queue.push(job); else { queued.delete(k); lines.delete(k); }
+      await new Promise(r => setTimeout(r, 4000)); continue;
+    }
     routes.set(k, pts);
     if (store) store.put({ key: k, geom: pts ? encode(pts) : null }).catch(() => {});
     (lines.get(k) || []).forEach(p => { if (pts && p._map) p.setLatLngs(pts); }); lines.delete(k);
@@ -104,7 +112,7 @@ async function pump() {
     if (listener && !queue.length) { const c = changed; changed = []; listener(c); }
     await new Promise(r => setTimeout(r, GAP_MS));
   }
-  busy = false;
+  busy = false; tell();
   if (listener && changed.length) { const c = changed; changed = []; listener(c); }
 }
 async function fetchRoute(a, b) {
