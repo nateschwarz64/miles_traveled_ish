@@ -5,7 +5,22 @@ import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
-import { initRoutes, groundPoints, watchLine, along, onProgress } from './roads.js';
+import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, isRoad } from './roads.js';
+// Drives and bus rides get road miles once their road route is known. Miles you typed yourself stay as they are
+// (miles_source 'typed'); a straight-line guess ('estimate', or nothing) is replaced by the road distance ('road').
+let roadBusy = false;
+async function applyRoadMiles() {
+  if (roadBusy || !S.D || S.dbVersion < 18 || (db.kind === 'local' && !window.TRAVEL_TEST_ROADS)) return;
+  const ups = D().legs.filter(l => isRoad(l) && l.miles_source !== 'typed').map(l => {
+    const [a, b] = legEnds(l); const m = a && b ? routeMiles(a, b) : null;
+    return m && (num(l.miles) !== m || l.miles_source !== 'road') ? { id: l.id, trip_id: l.trip_id, mode: l.mode, miles: m, miles_source: 'road' } : null;
+  }).filter(Boolean);
+  if (!ups.length) return;
+  roadBusy = true;
+  try { await saveMany('legs', ups); } catch (e) { /* try again next time */ } finally { roadBusy = false; }
+  if (UI.page !== 'map') renderPage();
+}
+onRoutes(() => applyRoadMiles());
 // while drives are still being matched to roads, say so on the map
 onProgress(({ left, saving }) => {
   const wrap = $('#mapWrap'); if (!wrap) return;
@@ -34,6 +49,7 @@ async function boot() {
   }
   $('#loading').style.display = 'none';
   document.body.classList.add('ready');
+  setTimeout(applyRoadMiles, 3000);
   go(location.hash.slice(1) || 'home');
 }
 function setupNeeded() {
@@ -634,7 +650,7 @@ async function legFromRow(r, tripId, who) {
   if (!a || !b) throw new Error(`${o.from} → ${o.to}: use an airport code from your list or one of your places.`);
   const auto = Math.round(hav(a.ll, b.ll) * (o.mode === 'Flight' ? 1 : 1.25));
   return { id: newId(), trip_id: tripId, mode: o.mode, date: o.date || null, from_place: a.place, to_place: b.place, from_airport: a.code || null, to_airport: b.code || null,
-    miles: o.miles ? Number(o.miles) : auto, people: who, date_confidence: o.date ? 'Exact' : null };
+    miles: o.miles ? Number(o.miles) : auto, people: who, date_confidence: o.date ? 'Exact' : null, ...(S.dbVersion >= 18 ? { miles_source: o.miles ? 'typed' : 'estimate' } : {}) };
 }
 
 function legForm({ id, trip, prefill, title } = {}) {
@@ -663,13 +679,17 @@ function legForm({ id, trip, prefill, title } = {}) {
       const ap = c => X().airport[c] && parseLL(X().airport[c].latlong);
       const a = (mode === 'Flight' && ap(fa)) || X().ll[g('from_place').value], b = (mode === 'Flight' && ap(ta)) || X().ll[g('to_place').value];
       const est = a && b ? Math.round(hav(a, b) * (mode === 'Flight' ? 1 : 1.25)) : 0;
-      body.querySelector('#milesHint').innerHTML = est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
+      const road = mode !== 'Flight' && a && b ? routeMiles(a, b) : null;
+      body.querySelector('#milesHint').innerHTML = road ? `Road ${fmt(road)} mi${l.miles_source === 'typed' ? ' · you typed yours' : ''}` : est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
       const u = body.querySelector('#useEst'); if (u) u.onclick = e => { e.preventDefault(); g('miles').value = est; };
       if (est && !g('miles').value && !id) g('miles').value = est;
     };
+    let typedMiles = l.miles_source === 'typed';
+    g('miles').addEventListener('input', () => { typedMiles = !!g('miles').value; });
     f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
+      if (S.dbVersion >= 18) rec.miles_source = typedMiles && rec.miles ? 'typed' : (l.miles_source === 'road' && num(rec.miles) === num(l.miles) ? 'road' : 'estimate');
       rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
       if (!rec.from_place || !rec.to_place) throw new Error('Pick where it started and ended.');
       if (!rec.miles) { const a = X().ll[rec.from_place], b = X().ll[rec.to_place]; if (a && b) rec.miles = Math.round(hav(a, b) * (rec.mode === 'Flight' ? 1 : 1.25)); }

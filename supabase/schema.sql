@@ -64,6 +64,7 @@ create table if not exists legs (
   to_text text, to_place text references places(place) on update cascade,
   from_airport text, to_airport text,
   miles numeric,
+  miles_source text,                            -- typed (yours), estimate (straight line), road (from the road route)
   people text[] default '{}',                   -- people.id of everyone on this leg
   date_confidence text, notes text, photo text, name text, map_group text,
   class text, cost numeric, flight_no text,
@@ -173,7 +174,7 @@ create table if not exists routes (
 
 -- Each data update records its number here, so the app can say which update to run next.
 create table if not exists app_settings (key text primary key, value text);
-insert into app_settings (key, value) values ('schema_version', '17') on conflict do nothing;
+insert into app_settings (key, value) values ('schema_version', '18') on conflict do nothing;
 
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.
