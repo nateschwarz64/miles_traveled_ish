@@ -568,6 +568,7 @@ function tripForm(id) {
     <div class="two">${field({ k: 'organization', label: 'Organization', value: t.organization, list: 'orgList' })}${field({ k: 'other_cost', label: 'Other cost ($)', type: 'number', value: t.other_cost })}</div>
     ${field({ k: 'date_confidence', label: 'Dates are', type: 'select', options: ['Exact', 'Estimated dates', 'Estimated length'], value: t.date_confidence || 'Exact' })}
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: t.notes })}
+    ${!isNew ? `${peoplePicker(tripPeople(id))}<p class="small muted" style="margin:4px 0 0">Ticking or unticking someone here changes them on every flight, drive and stay in this trip.</p>` : ''}
     ${isNew ? `${peoplePicker([S.focus])}<p class="small muted" style="margin:4px 0 0">Only tick who actually went. A trip can be anyone's, it doesn't need ${esc(P0(S.focus).name)}.</p>
       <div class="section"><h3>Flights and drives</h3><button type="button" class="btn small ghost" data-click="addLegRow">+ Add</button></div><div id="legRows" data-skip></div>
       <div class="section"><h3>Where you'll sleep</h3><button type="button" class="btn small ghost" data-click="addStayRow">+ Add</button></div><div id="stayRows" data-skip></div>` : ''}
@@ -585,7 +586,18 @@ function tripForm(id) {
         const stays = rows.map(s => { if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: who, confidence: 'Logged' }; overlapCheck(st); return st; });
         await save('trips', rec); if (legs.length) await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
         toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id);
-      } else { rec.id = id; await save('trips', rec); toast('Saved'); closeSheet(); refresh(); }
+      } else {
+        rec.id = id; await save('trips', rec);
+        // whole-trip people: add whoever was ticked, remove whoever was unticked, on every leg and stay
+        {
+          const before = new Set(tripPeople(id)), now = new Set(who), add = [...now].filter(p => !before.has(p)), drop = [...before].filter(p => !now.has(p));
+          if (add.length || drop.length) for (const t of ['legs', 'stays']) {
+            const rows = (t === 'legs' ? X().legsByTrip : X().staysByTrip).get(id) || [];
+            await saveMany(t, rows.map(r => ({ id: r.id, people: uniq((r.people || []).filter(p => !drop.includes(p)).concat(add)) })));
+          }
+        }
+        toast('Saved'); closeSheet(); refresh();
+      }
     }); };
   });
 }
