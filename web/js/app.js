@@ -388,7 +388,7 @@ function dayNight(arg) {
     const f = body.querySelector('#nightF');
     const go = place => submit(async () => {
       const n = Math.max(1, Math.min(60, Math.round(num(f.querySelector('[name=nights]').value) || 1)));
-      if (place != null) { checkPlace(place); if (!place) throw new Error('Pick a place.'); }
+      if (place != null) { place = await placeFor(place); if (!place) throw new Error('Pick a place.'); }
       await setNights(id, d, n, place, f.querySelector('[name=transit]').checked);
       toast('Saved'); closeSheet(); refresh();
     });
@@ -529,8 +529,28 @@ function tripOptions(blank = true) {
   const sorted = D().trips.slice().sort((a, b) => String(b.start_date || '') < String(a.start_date || '') ? -1 : 1);
   return (blank ? [['', '— none —']] : []).concat(sorted.map(t => [t.id, `${t.name} (${yearOfTrip(t) || '?'})`]));
 }
-function checkPlace(name) { if (name && !X().place[name]) throw new Error(`"${name}" isn't in your places yet. Pick one from the list, or add it with + New place.`); }
-const placeHint = '<a href="#" data-click="newPlace">+ New place</a>';
+// Type any town or spot: one of your places is used if it matches, otherwise it's looked up on the map
+// (OpenStreetMap's free search) and added to your places for you. Returns the place's name.
+async function placeFor(name) {
+  name = String(name || '').trim(); if (!name) return name;
+  if (X().place[name]) return name;
+  const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || D().places.find(p => p.place.toLowerCase().startsWith(lc + ','));
+  if (mine) return mine.place;
+  const search = async extra => { try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&accept-language=en${extra}&q=${encodeURIComponent(name)}`); return r.ok ? await r.json() : []; } catch (e) { return null; } };
+  let j = await search('&featureType=settlement'); if (j && !j.length) j = await search('');
+  if (j === null) throw new Error(`Couldn't look up "${name}" (are you offline?). Try again, or add it with + New place.`);
+  if (!j.length) throw new Error(`Couldn't find "${name}" on the map. Try adding the state or country, like "Vail, Colorado".`);
+  const hit = j[0], g = addressToPlace(hit.address || {}), town = ['city', 'town', 'village', 'hamlet', 'suburb', 'municipality'].includes(hit.addresstype);
+  const city = town ? (g.city || hit.name) : (hit.name || g.city || name.split(',')[0].trim());
+  const country = (D().countries.find(c => c.country.toLowerCase() === g.country.toLowerCase()) || {}).country;
+  if (!country) throw new Error(`Found ${hit.display_name}, but "${g.country}" isn't in your countries. Add it with + New place.`);
+  const state = country === 'United States' ? g.state : null, place = [city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ');
+  if (X().place[place]) return place;
+  await save('places', { place, city, state, country, latlong: `${(+hit.lat).toFixed(5)}, ${(+hit.lon).toFixed(5)}` });
+  toast(`Added ${place} to your places`);
+  return place;
+}
+const placeHint = 'Type any town. New ones are found and added for you. <a href="#" data-click="newPlace">+ New place</a>';
 async function submit(fn) { try { await fn(); } catch (err) { toast(err.message, true); } }
 function overlapCheck(rec) {
   const clash = D().stays.find(s => s.id !== rec.id && (s.people || []).some(p => (rec.people || []).includes(p)) && s.arrive < rec.leave && rec.arrive < s.leave);
@@ -554,13 +574,15 @@ function tripForm(id) {
     <button class="btn" style="width:100%;margin-top:16px">${isNew ? 'Save trip' : 'Save changes'}</button></form>`, body => {
     body.querySelector('#tripF').onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(e.target), who = rec.people || [S.focus]; delete rec.people;
-      checkPlace(rec.place);
+      rec.place = await placeFor(rec.place) || null;
       if (!rec.name) throw new Error('Give the trip a name.');
       if (rec.start_date && rec.end_date && rec.end_date < rec.start_date) throw new Error('The end is before the start.');
       if (isNew) {
         rec.id = newId();
-        const legs = [...body.querySelectorAll('#legRows .leg-row')].map(r => legFromRow(r, rec.id, who)).filter(Boolean);
-        const stays = [...body.querySelectorAll('#stayRows .leg-row')].map(r => readRow(r)).filter(s => s.place).map(s => { checkPlace(s.place); if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: who, confidence: 'Logged' }; overlapCheck(st); return st; });
+        const legs = []; for (const r of body.querySelectorAll('#legRows .leg-row')) { const l = await legFromRow(r, rec.id, who); if (l) legs.push(l); }
+        const rows = [...body.querySelectorAll('#stayRows .leg-row')].map(r => readRow(r)).filter(s => s.place);
+        for (const s of rows) s.place = await placeFor(s.place);
+        const stays = rows.map(s => { if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: who, confidence: 'Logged' }; overlapCheck(st); return st; });
         await save('trips', rec); if (legs.length) await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
         toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id);
       } else { rec.id = id; await save('trips', rec); toast('Saved'); closeSheet(); refresh(); }
@@ -577,8 +599,10 @@ function endpoint(v, mode) {
   if (X().place[v]) return { code: '', place: v, ll: X().ll[v] };
   return null;
 }
-function legFromRow(r, tripId, who) {
+async function legFromRow(r, tripId, who) {
   const o = readRow(r); if (!o.from && !o.to) return null;
+  if (!endpoint(o.from, o.mode)) o.from = await placeFor(o.from);
+  if (!endpoint(o.to, o.mode)) o.to = await placeFor(o.to);
   const a = endpoint(o.from, o.mode), b = endpoint(o.to, o.mode);
   if (!a || !b) throw new Error(`${o.from} → ${o.to}: use an airport code from your list or one of your places.`);
   const auto = Math.round(hav(a.ll, b.ll) * (o.mode === 'Flight' ? 1 : 1.25));
@@ -620,8 +644,9 @@ function legForm({ id, trip, prefill, title } = {}) {
     f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
-      checkPlace(rec.from_place); checkPlace(rec.to_place);
+      rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
       if (!rec.from_place || !rec.to_place) throw new Error('Pick where it started and ended.');
+      if (!rec.miles) { const a = X().ll[rec.from_place], b = X().ll[rec.to_place]; if (a && b) rec.miles = Math.round(hav(a, b) * (rec.mode === 'Flight' ? 1 : 1.25)); }
       if (rec.mode !== 'Flight') { rec.from_airport = null; rec.to_airport = null; }
       for (const side of ['from', 'to']) {
         const code = rec[side + '_airport'] = rec[side + '_airport'] ? rec[side + '_airport'].toUpperCase() : null;
@@ -649,7 +674,7 @@ function stayForm({ id, trip, prefill } = {}) {
     const f = body.querySelector('#stayF');
     f.querySelector('[name=arrive]').addEventListener('change', e => { const lv = f.querySelector('[name=leave]'); if (!lv.value || lv.value <= e.target.value) lv.value = addDays(e.target.value, 1); });
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
-      const rec = readForm(f); checkPlace(rec.place);
+      const rec = readForm(f); rec.place = await placeFor(rec.place);
       if (!rec.place) throw new Error('Pick a place.');
       if (!rec.leave || rec.leave <= rec.arrive) throw new Error('"Morning you left" must be after the first night.');
       rec.id = id || newId(); overlapCheck(rec);
@@ -660,7 +685,9 @@ function stayForm({ id, trip, prefill } = {}) {
 
 async function reverseGeocode(lat, lon) {
   const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&accept-language=en&lat=${lat}&lon=${lon}`);
-  const j = await r.json(), a = j.address || {};
+  const j = await r.json(); return addressToPlace(j.address || {});
+}
+function addressToPlace(a) {
   let country = a.country || ''; const alias = { 'United States of America': 'United States', 'South Korea': 'Korea, South', 'Myanmar': 'Myanmar (Burma)', 'Czech Republic': 'Czechia' };
   country = alias[country] || country;
   return { city: a.city || a.town || a.village || a.municipality || a.county || '', state: country === 'United States' ? (a.state || '') : '', country };
@@ -712,7 +739,7 @@ function storyForm({ id, trip, prefill } = {}) {
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
       if (!rec.body && !rec.title) throw new Error('Write something first.');
-      checkPlace(rec.place);
+      rec.place = await placeFor(rec.place) || null;
       if (!rec.place && rec.stay_id) rec.place = (D().stays.find(x => x.id === rec.stay_id) || {}).place || null;
       rec.id = id || newId(); if (!id) rec.author = S.me ? S.me.id : null;
       await save('stories', rec);
@@ -783,7 +810,7 @@ async function imHere() {
       placeForm({ prefill: pre, after: name => { showSheet(); const i = $('#hereF [name=place]'); if (i) i.value = name; } });
     }); };
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
-      const rec = readForm(f); if (!rec.place) throw new Error('Pick a place.'); checkPlace(rec.place);
+      const rec = readForm(f); if (!rec.place) throw new Error('Pick a place.'); rec.place = await placeFor(rec.place);
       const who = rec.people && rec.people.length ? rec.people : [S.focus], today = S.today, tomorrow = addDays(today, 1);
       // extend yesterday's stay in the same place, otherwise start a new one; trim anything already covering tonight
       for (const st of D().stays.filter(s => s.arrive <= today && today < s.leave && (s.people || []).some(p => who.includes(p)))) {
@@ -1601,7 +1628,7 @@ function docForm(id) {
 }
 function homeForm(pid) {
   openSheet('New home', `${datalists()}<form id="homeF">${field({ k: 'place', label: 'Home place', list: 'placesList', hint: placeHint })}${field({ k: 'from_date', label: 'Lived there from', type: 'date' })}<button class="btn" style="width:100%;margin-top:16px">Save</button></form>`,
-    body => body.querySelector('#homeF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); checkPlace(r.place); if (!r.place || !r.from_date) throw new Error('Add the place and the date.'); await save('homes', { id: newId(), person_id: pid, place: r.place, from_date: r.from_date }); closeSheet(); refresh(); }); });
+    body => body.querySelector('#homeF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); r.place = await placeFor(r.place); if (!r.place || !r.from_date) throw new Error('Add the place and the date.'); await save('homes', { id: newId(), person_id: pid, place: r.place, from_date: r.from_date }); closeSheet(); refresh(); }); });
 }
 
 // Google Earth import: folders become layers, pins get matched to places (≤50 km) and trips
