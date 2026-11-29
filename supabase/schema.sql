@@ -58,7 +58,6 @@ create table if not exists legs (
   trip_id text references trips(id) on delete set null,
   mode text not null default 'Flight',
   date date, end_date date,
-  same_day boolean default false,
   from_text text, from_place text references places(place) on update cascade,
   to_text text, to_place text references places(place) on update cascade,
   from_airport text, to_airport text,
@@ -76,7 +75,9 @@ create table if not exists stays (
   arrive date not null,
   leave date not null,                           -- the morning you left (not a night)
   people text[] default '{}',
-  confidence text, notes text, cost numeric,
+  confidence text,                              -- how sure: Exact, Estimated, Rough guess
+  in_transit boolean default false,             -- a layover night: never left the airport
+  notes text, cost numeric,
   created_at timestamptz default now(),
   check (leave > arrive)
 );
@@ -168,6 +169,10 @@ create table if not exists routes (
   created_at timestamptz default now()
 );
 
+-- Each data update records its number here, so the app can say which update to run next.
+create table if not exists app_settings (key text primary key, value text);
+insert into app_settings (key, value) values ('schema_version', '16') on conflict do nothing;
+
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.
 create or replace function is_member() returns boolean
@@ -226,6 +231,9 @@ create policy family_all on pins for all to authenticated using (is_member()) wi
 alter table summits enable row level security;
 drop policy if exists family_all on summits;
 create policy family_all on summits for all to authenticated using (is_member()) with check (is_member());
+alter table app_settings enable row level security;
+drop policy if exists family_all on app_settings;
+create policy family_all on app_settings for all to authenticated using (is_member()) with check (is_member());
 alter table routes enable row level security;
 drop policy if exists family_all on routes;
 create policy family_all on routes for all to authenticated using (is_member()) with check (is_member());
