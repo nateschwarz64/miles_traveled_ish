@@ -1,7 +1,8 @@
 // Miles Traveled — pages, forms and actions.
 import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween, hav, parseLL, groupBy, sum, uniq, pct, newId, sumBy, toast,
   cachedJson, arc, arcLines, splitDateline, wrapLng, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
-import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed } from './store.js';
+import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits } from './store.js';
+import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress } from './roads.js';
 // while drives are still being matched to roads, say so on the map
@@ -114,7 +115,7 @@ function bars(rows, { onClick, f = fmt, color } = {}) {
     <div class="t" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r[0])}</div>
     <div class="bar"><i data-w="${pct(r[1], max)}" ${color ? `style="background:${color}"` : ''}></i></div><div class="s mono" style="text-align:right;min-width:60px">${f(r[1])}</div></div>`).join('')}</div>`;
 }
-function tripPeople(id) { return uniq((X().legsByTrip.get(id) || []).concat(X().staysByTrip.get(id) || []).flatMap(r => r.people || [])); }
+function tripPeople(id) { return uniq((X().legsByTrip.get(id) || []).concat(X().staysByTrip.get(id) || [], X().summitsByTrip.get(id) || []).flatMap(r => r.people || [])); }
 function tripCard(t) {
   const miles = tripMiles(t.id), who = tripPeople(t.id).filter(p => P0(p).kind !== 'group');
   const cover = (X().photosByTrip.get(t.id) || [])[0];
@@ -124,7 +125,7 @@ function tripCard(t) {
     <div class="grow"><div class="row between" style="align-items:flex-start"><div class="grow"><div style="font-weight:700;font-family:var(--serif);font-size:16px">${esc(t.name)}</div>
       <div class="small muted">${esc(t.place || '')}${t.start_date ? ' · ' + niceDate(t.start_date) : ''}${tripDays(t) ? ' · ' + tripDays(t) + ' days' : ''}</div></div>
       <div style="text-align:right"><b class="mono">${fmt(miles)}</b><div class="tiny muted">miles</div></div></div>
-    <div class="row wrap" style="margin-top:6px;gap:6px">${faces(who, 22)}${t.status === 'Planned' ? '<span class="chip warn">Planned</span>' : ''}${t.trip_type ? `<span class="chip gray">${esc(t.trip_type)}</span>` : ''}${est}
+    <div class="row wrap" style="margin-top:6px;gap:6px">${faces(who, 22)}${t.status === 'Planned' ? '<span class="chip warn">Planned</span>' : ''}${t.trip_type ? `<span class="chip gray">${esc(t.trip_type)}</span>` : ''}${(X().summitsByTrip.get(t.id) || []).length ? `<span class="chip">⛰ ${(X().summitsByTrip.get(t.id) || []).map(x => esc(x.peak)).join(', ')}</span>` : ''}${est}
       <span class="small muted">${esc(tripCountries(t.id).join(', '))}</span></div></div></div>`;
 }
 const tripDays = t => isDate(t.start_date) && isDate(t.end_date) ? daysBetween(t.start_date, t.end_date) + 1 : 0;
@@ -253,6 +254,7 @@ function badges(P) {
     b('🧭', 'Equator', 'Crossed it', n.equator > 0), b('📅', 'Dateline', 'Crossed it', n.dateline > 0), b('🔤', 'Airport alphabet', '13 letters', n.letters.length >= 13, `${n.letters.length}/26`),
     b('🏠', 'Year abroad', '365 nights abroad', P.nightsAbroad >= 365), b('🧳', 'Expat', 'Lived abroad', P.homes.some(h => X().countryOf(h.place) && X().countryOf(h.place) !== 'United States')),
     b('🎒', 'Globetrotter', '5 countries, 1 trip', Math.max(0, ...perTrip) >= 5), b('🚗', 'Road warrior', '10,000 road mi', P.roadMiles >= 10000, `${fmt(P.roadMiles)}`),
+    ...(() => { const k = climbed14(P.id).size; return [b('⛰️', 'First 14er', 'Stood on a Colorado 14er', k >= 1), b('🏔️', '10 fourteeners', '', k >= 10, `${k}/10`), b('🗻', 'All 58', 'Colorado 14ers', k >= 58, `${k}/58`)]; })(),
     b('✍️', 'Storyteller', '10 stories', stories >= 10, `${stories}/10`), b('📸', 'Shutterbug', '50 photos', D().photos.length >= 50, `${D().photos.length}/50`),
   ];
 }
@@ -286,13 +288,16 @@ function renderTrips() {
   const el = $('#page-trips'), P = F();
   const list0 = UI.tripWho === 'family' ? D().trips : P.allTrips;
   const years = uniq(list0.map(yearOfTrip).filter(Boolean)).sort().reverse();
-  const types = uniq(list0.map(t => t.trip_type).filter(Boolean));
+  // "Hikes" also catches trips with a hike leg or a summit, whatever their type
+  const types = uniq(list0.map(t => t.trip_type).filter(x => x && x !== 'Hike').concat(list0.some(isHikeTrip) ? ['Hikes'] : []));
+  const typeOk = t => UI.tripType === 'All' || (UI.tripType === 'Hikes' ? isHikeTrip(t) : t.trip_type === UI.tripType);
   const q = UI.tripQuery.toLowerCase();
-  const list = list0.filter(t => (UI.tripYear === 'All' || yearOfTrip(t) === UI.tripYear) && (UI.tripType === 'All' || t.trip_type === UI.tripType)
+  const list = list0.filter(t => (UI.tripYear === 'All' || yearOfTrip(t) === UI.tripYear) && typeOk(t)
     && (!q || [t.name, t.place, t.organization, tripCountries(t.id).join(' '), tripPeople(t.id).map(id => P0(id).name).join(' ')].join(' ').toLowerCase().includes(q)))
     .sort((a, b) => String(b.start_date || '') < String(a.start_date || '') ? -1 : 1);
   el.innerHTML = `<div class="row between"><h1>Trips</h1><button class="btn small" data-click="newTrip">+ New trip</button></div>
     <input type="search" id="tripSearch" placeholder="Search trips, places, countries, people" value="${esc(UI.tripQuery)}" style="margin:8px 0">
+    ${mountainsCard()}
     ${X().family.length > 1 ? `<div class="seg" style="margin-bottom:6px">${[['mine', esc(P0(S.focus).name)], ['family', 'Whole family']].map(([k, v]) => `<button class="${UI.tripWho === k ? 'on' : ''}" data-click="tripWho" data-arg="${k}">${v}</button>`).join('')}</div>` : ''}
     <div class="seg" style="margin-bottom:6px">${['All'].concat(years).map(y => `<button class="${UI.tripYear === y ? 'on' : ''}" data-click="tripYear" data-arg="${y}">${y}</button>`).join('')}</div>
     ${types.length ? `<div class="seg" style="margin-bottom:10px">${['All'].concat(types).map(y => `<button class="${UI.tripType === y ? 'on' : ''}" data-click="tripType" data-arg="${esc(y)}">${esc(y === 'All' ? 'All types' : y)}</button>`).join('')}</div>` : ''}
@@ -302,6 +307,8 @@ function renderTrips() {
   s.oninput = () => { UI.tripQuery = s.value; const pos = s.selectionStart; renderTrips(); after($('#page-trips')); const n = $('#tripSearch'); n.focus(); n.setSelectionRange(pos, pos); };
 }
 
+// how a leg looks on a map: flights blue dashes, drives orange, hikes a green dotted trail
+const legStyle = (l, o = {}) => Object.assign({ color: isFlight(l) ? '#2a78d6' : l.mode === 'Hike' ? '#2f8f4e' : '#eb6834', dashArray: isFlight(l) ? '5 5' : l.mode === 'Hike' ? '2 6' : null }, o, l.mode === 'Hike' ? { weight: (o.weight || 2.5) + .6, lineCap: 'round' } : {});
 // a leg's line: flights arc, drives follow the road once their route is in (straight until then)
 const legLine = (l, a, b, style) => isFlight(l) ? L.polyline(arcLines(a, b), style) : watchLine(l, a, b, L.polyline(splitDateline(groundPoints(l, a, b)), style));
 function tripDetail(id) {
@@ -311,7 +318,8 @@ function tripDetail(id) {
     const m = L.map(box, { zoomControl: false, attributionControl: false, scrollWheelZoom: false });
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(m);
     const g = L.featureGroup().addTo(m);
-    (X().legsByTrip.get(id) || []).forEach(l => { const [a, b] = legEnds(l); if (a && b) legLine(l, a, b, { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2.5, dashArray: isFlight(l) ? '5 5' : null }).addTo(g); });
+    (X().legsByTrip.get(id) || []).forEach(l => { const [a, b] = legEnds(l); if (a && b) legLine(l, a, b, legStyle(l, { weight: 2.5 })).addTo(g); });
+    (X().summitsByTrip.get(id) || []).forEach(x => { const ll = summitLL(x); if (ll) summitMarker(x, ll).addTo(g); });
     (X().staysByTrip.get(id) || []).forEach(s => { const ll = X().ll[s.place]; if (ll) L.circleMarker(ll, { radius: 5 + Math.min(10, Math.sqrt(daysBetween(s.arrive, s.leave)) * 2), color: '#c8402f', fillOpacity: .7 }).bindTooltip(s.place).addTo(g); });
     (X().pinsByTrip.get(id) || []).forEach(p => { const ll = parseLL(p.latlong); if (ll) L.circleMarker(ll, { radius: 3, color: '#1baf7a', fillOpacity: 1 }).bindTooltip(p.name).addTo(g); });
     if (g.getLayers().length) m.fitBounds(g.getBounds().pad(0.2)); else m.setView([30, 0], 1);
@@ -452,12 +460,13 @@ function tripHtml(id) {
     ${t.notes ? `<p class="small muted">${esc(t.notes)}</p>` : ''}
     <div class="row wrap" style="gap:8px;margin:12px 0">
       <button class="btn small" data-click="editTrip" data-arg="${esc(id)}">✎ Edit name &amp; dates</button><button class="btn small" data-click="dayByDay" data-arg="${esc(id)}">📅 Day by day</button><button class="btn small ghost" data-click="newLeg" data-arg="${esc(id)}">+ Flight/drive</button>
-      <button class="btn small ghost" data-click="newStay" data-arg="${esc(id)}">+ Stay</button><button class="btn small ghost" data-click="newStory" data-arg="${esc(id)}">+ Story</button><button class="btn small gold" data-click="flyover" data-arg="${esc(id)}">🎬 Fly this trip</button>
+      <button class="btn small ghost" data-click="newStay" data-arg="${esc(id)}">+ Stay</button><button class="btn small ghost" data-click="newStory" data-arg="${esc(id)}">+ Story</button><button class="btn small ghost" data-click="newSummit" data-arg="${esc(id)}">+ Summit</button><button class="btn small gold" data-click="flyover" data-arg="${esc(id)}">🎬 Fly this trip</button>
       <button class="btn small ghost" data-click="addPhotos" data-arg="${esc(id)}">+ Photos</button><button class="btn small ghost" data-click="mapTrip" data-arg="${esc(id)}">Big map</button></div>
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
-    <div class="section"><h3>Flights and drives (${legs.length})</h3></div>
-    <div class="card list">${legs.map(l => `<div class="item"><div class="grow"><div class="t">${l.mode === 'Flight' ? '✈︎' : l.mode === 'Train' ? '🚆' : l.mode === 'Boat' ? '⛴' : l.mode === 'Hike' ? '🥾' : '🚗'} ${esc(l.name || (l.from_place + ' → ' + l.to_place))}${l.class === 'First' ? ' <span class="chip gold">First</span>' : ''}</div>
+    ${(X().summitsByTrip.get(id) || []).length ? `<div class="section"><h3>Summits (${(X().summitsByTrip.get(id) || []).length})</h3></div><div class="card list">${(X().summitsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1).map(summitRow).join('')}</div>` : ''}
+    <div class="section"><h3>Flights, drives and hikes (${legs.length})</h3></div>
+    <div class="card list">${legs.map(l => `<div class="item"><div class="grow"><div class="t">${legIcon(l)} ${esc(l.name || (l.from_place + ' → ' + l.to_place))}${l.class === 'First' ? ' <span class="chip gold">First</span>' : ''}</div>
       <div class="s">${niceDate(l.date) || 'no date'} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.same_day ? ' · day trip' : ''}</div></div>${faces((l.people || []).filter(p => p !== S.focus), 20, 3)}
       <button class="icon" title="Return trip" data-click="returnLeg" data-arg="${esc(l.id)}">⇄</button><button class="icon" title="Edit" data-click="editLeg" data-arg="${esc(l.id)}">✎</button></div>`).join('') || '<div class="empty">None yet</div>'}</div>
     <div class="section"><h3>Where you slept (${stays.length})</h3></div>
@@ -557,8 +566,8 @@ function overlapCheck(rec) {
   if (clash) throw new Error(`That overlaps the ${clash.place} stay (${niceDate(clash.arrive)} – ${niceDate(clash.leave)}). Someone can only sleep in one place a night.`);
 }
 
-function tripForm(id) {
-  const t = id ? X().trip[id] : { status: 'Planned' }, isNew = !id;
+function tripForm(id, prefill) {
+  const t = id ? X().trip[id] : Object.assign({ status: 'Planned' }, prefill || {}), isNew = !id;
   const orgs = uniq(D().trips.map(x => x.organization).filter(Boolean));
   openSheet(isNew ? 'New trip' : 'Edit trip', `${datalists()}<datalist id="orgList">${orgs.map(o => `<option value="${esc(o)}">`).join('')}</datalist>
     <form id="tripF">${field({ k: 'name', label: 'Trip name', value: t.name, ph: 'Spring break in Morocco' })}
@@ -569,7 +578,7 @@ function tripForm(id) {
     ${field({ k: 'date_confidence', label: 'Dates are', type: 'select', options: ['Exact', 'Estimated dates', 'Estimated length'], value: t.date_confidence || 'Exact' })}
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: t.notes })}
     ${!isNew ? `${peoplePicker(tripPeople(id))}<p class="small muted" style="margin:4px 0 0">Ticking or unticking someone here changes them on every flight, drive and stay in this trip.</p>` : ''}
-    ${isNew ? `${peoplePicker([S.focus])}<p class="small muted" style="margin:4px 0 0">Only tick who actually went. A trip can be anyone's, it doesn't need ${esc(P0(S.focus).name)}.</p>
+    ${isNew ? `${peoplePicker(t.people || [S.focus])}<p class="small muted" style="margin:4px 0 0">Only tick who actually went. A trip can be anyone's, it doesn't need ${esc(P0(S.focus).name)}.</p>
       <div class="section"><h3>Flights and drives</h3><button type="button" class="btn small ghost" data-click="addLegRow">+ Add</button></div><div id="legRows" data-skip></div>
       <div class="section"><h3>Where you'll sleep</h3><button type="button" class="btn small ghost" data-click="addStayRow">+ Add</button></div><div id="stayRows" data-skip></div>` : ''}
     <button class="btn" style="width:100%;margin-top:16px">${isNew ? 'Save trip' : 'Save changes'}</button></form>`, body => {
@@ -591,8 +600,9 @@ function tripForm(id) {
         // whole-trip people: add whoever was ticked, remove whoever was unticked, on every leg and stay
         {
           const before = new Set(tripPeople(id)), now = new Set(who), add = [...now].filter(p => !before.has(p)), drop = [...before].filter(p => !now.has(p));
-          if (add.length || drop.length) for (const t of ['legs', 'stays']) {
-            const rows = (t === 'legs' ? X().legsByTrip : X().staysByTrip).get(id) || [];
+          if (add.length || drop.length) for (const t of ['legs', 'stays', 'summits']) {
+            const rows = (t === 'legs' ? X().legsByTrip : t === 'stays' ? X().staysByTrip : X().summitsByTrip).get(id) || [];
+            if (!rows.length) continue;
             await saveMany(t, rows.map(r => ({ id: r.id, people: uniq((r.people || []).filter(p => !drop.includes(p)).concat(add)) })));
           }
         }
@@ -876,6 +886,85 @@ function scanPass() {
   });
 }
 
+// ------------------------------------------------------------------ MOUNTAINS
+// Summits: a mountain you stood on (Climbed), one on a trip you've planned (Planned), or a wish (Want to climb).
+// Colorado's 14ers come built in (peaks.js) with their height and spot; any other mountain is looked up on the map.
+const peakIcon = kind => L.divIcon({ className: 'peak-pin ' + kind, html: '▲', iconSize: [18, 18], iconAnchor: [9, 12] });
+const summitLL = x => parseLL(x.latlong) || (fourteenerOf(x) || {}).ll || null;
+const summitKind = x => ({ Planned: 'planned', 'Want to climb': 'want' })[x.status] || 'done';
+const summitMarker = (x, ll) => L.marker(ll, { icon: peakIcon(summitKind(x)) })
+  .bindPopup(`<b>⛰ ${esc(x.peak)}</b>${x.elevation_ft ? `<br>${fmt(x.elevation_ft)} ft` : ''}<br>${x.status && x.status !== 'Climbed' ? esc(x.status) : niceDate(x.date) || 'climbed'}${x.trip_id && X().trip[x.trip_id] ? `<br>${esc(X().trip[x.trip_id].name)}` : ''}<br>${(x.people || []).filter(p => p !== S.focus).map(p => esc(P0(p).name)).join(', ')}<br><a href="#" data-click="editSummit" data-arg="${esc(x.id)}">Edit</a>`);
+// the 14ers someone has climbed
+function climbed14(pid) { return new Set(summits(pid).climbed.map(fourteenerOf).filter(Boolean).map(p => p.name)); }
+function summitRow(x) {
+  const f = fourteenerOf(x), others = (x.people || []).filter(p => p !== S.focus && !isGroup(p));
+  return `<div class="item tap" data-click="editSummit" data-arg="${esc(x.id)}"><span style="font-size:20px;width:28px;text-align:center">⛰</span><div class="grow"><div class="t">${esc(x.peak)}${f ? ' <span class="chip">14er</span>' : ''}</div>
+    <div class="s">${[x.elevation_ft || (f && f.ft) ? fmt(x.elevation_ft || f.ft) + ' ft' : '', x.status && x.status !== 'Climbed' ? x.status : niceDate(x.date) || 'date unknown', x.trip_id && X().trip[x.trip_id] ? X().trip[x.trip_id].name : ''].filter(Boolean).map(esc).join(' · ')}</div></div>${faces(others, 20, 4)}</div>`;
+}
+function mountainsCard() {
+  const sm = summits(S.focus), k = climbed14(S.focus).size, top = sm.climbed.slice().sort((a, b) => num(b.elevation_ft || (fourteenerOf(b) || {}).ft) - num(a.elevation_ft || (fourteenerOf(a) || {}).ft))[0];
+  return `<div class="card tap row between" data-click="mountains" style="margin-bottom:10px"><div><b>⛰ Mountains</b><div class="small muted">${sm.climbed.length ? `${sm.climbed.length} summit${sm.climbed.length === 1 ? '' : 's'} · ${k} of 58 Colorado 14ers${top ? ` · highest ${esc(top.peak)}` : ''}` : 'Log the peaks you\'ve climbed and the ones you want to'}${sm.planned.length ? ` · ${sm.planned.length} planned` : ''}</div></div><span class="icon">›</span></div>`;
+}
+function mountainsSheet() {
+  openSheet(() => `${P0(S.focus).name}'s mountains`, () => {
+    const sm = summits(S.focus), done = climbed14(S.focus), planned = new Set(sm.planned.concat(sm.want).map(fourteenerOf).filter(Boolean).map(p => p.name));
+    const first = {}; sm.climbed.slice().reverse().forEach(x => { const f = fourteenerOf(x); if (f && !first[f.name]) first[f.name] = x; });
+    const high = sm.climbed.map(x => ({ x, ft: num(x.elevation_ft || (fourteenerOf(x) || {}).ft) })).sort((a, b) => b.ft - a.ft)[0];
+    const hikes = F().allTrips.filter(isHikeTrip).sort((a, b) => String(b.start_date || '') < String(a.start_date || '') ? -1 : 1);
+    const upcoming = hikes.filter(t => t.status === 'Planned' || (isDate(t.start_date) && t.start_date > S.today)), past = hikes.filter(t => !upcoming.includes(t));
+    const ranges = groupBy(FOURTEENERS, p => p.range);
+    if (S.missing && S.missing.includes('summits')) return `<div class="card alert"><b>One step first</b><div class="small">Run update 15 in Supabase (SQL Editor), then reload. It adds the place where summits are kept.</div></div>`;
+    return `<div class="grid" style="margin:4px 0 10px">${statCard(sm.climbed.length, 'summits')}${statCard(done.size + '/58', 'Colorado 14ers')}${statCard(high ? fmt(high.ft) + ' ft' : '–', high ? 'highest: ' + high.x.peak : 'highest point')}${statCard(fmt(sum(F().legs.filter(l => l.mode === 'Hike'), l => l.miles)), 'miles hiked')}</div>
+      <div class="bar" style="margin:0 0 12px"><i style="width:${pct(done.size, 58)}%"></i></div>
+      <div class="row wrap" style="gap:8px;margin-bottom:6px"><button class="btn small" data-click="newSummit">+ Summit</button><button class="btn small ghost" data-click="planHike">+ Plan a hiking trip</button></div>
+      ${upcoming.length || sm.planned.length || sm.want.length ? `<div class="section"><h3>Coming up and someday</h3></div>${upcoming.map(tripCard).join('')}${sm.planned.length + sm.want.length ? `<div class="card list">${sm.planned.concat(sm.want).map(summitRow).join('')}</div>` : ''}` : ''}
+      <div class="section"><h3>Summits (${sm.climbed.length})</h3></div>
+      <div class="card list">${sm.climbed.map(summitRow).join('') || '<div class="empty">None logged yet. Tap a 14er below, or + Summit for any mountain.</div>'}</div>
+      ${past.length ? `<div class="section"><h3>Hiking trips (${past.length})</h3></div>${past.map(tripCard).join('')}` : ''}
+      <div class="section"><h3>Colorado 14ers</h3><span class="kicker">${done.size} of 58</span></div>
+      <p class="tiny muted" style="margin:0 0 6px">Tap one you've climbed to log it, or ☆ to add it to your someday list.</p>
+      ${[...ranges.keys()].map(r => `<details class="card" ${ranges.get(r).some(p => done.has(p.name)) ? 'open' : ''}><summary><b>${esc(r)}</b> <span class="muted small">${ranges.get(r).filter(p => done.has(p.name)).length}/${ranges.get(r).length}</span></summary><div class="list">${ranges.get(r).map(p => `<div class="item"><div class="grow tap" data-click="${first[p.name] ? 'editSummit' : 'newSummitPeak'}" data-arg="${esc(first[p.name] ? first[p.name].id : p.name)}"><div class="t">${done.has(p.name) ? '✅' : '⬜'} ${esc(p.name)}</div><div class="s">${fmt(p.ft)} ft${first[p.name] ? ' · ' + (niceDate(first[p.name].date) || 'climbed') : ''}</div></div>${!done.has(p.name) ? `<button class="icon" title="Want to climb" data-click="wantSummit" data-arg="${esc(p.name)}">${planned.has(p.name) ? '★' : '☆'}</button>` : ''}</div>`).join('')}</div></details>`).join('')}`;
+  });
+}
+// find a mountain that isn't a 14er on the map (OpenStreetMap's free search), with its height when it has one
+async function lookupPeak(name) {
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&extratags=1&accept-language=en&q=${encodeURIComponent(name)}`);
+    const j = r.ok ? await r.json() : []; if (!j.length) return null;
+    const ele = parseFloat((j[0].extratags || {}).ele);
+    return { latlong: `${(+j[0].lat).toFixed(5)}, ${(+j[0].lon).toFixed(5)}`, ft: ele ? Math.round(ele * 3.28084) : null };
+  } catch (e) { return null; }
+}
+function summitForm({ id, trip, prefill } = {}) {
+  const x = id ? D().summits.find(r => r.id === id) : Object.assign({ status: 'Climbed', date: S.today, trip_id: trip || '', people: trip ? tripPeople(trip).filter(p => !isGroup(p)) : [S.focus] }, prefill || {});
+  if (!x.people || !x.people.length) x.people = [S.focus];
+  const known = uniq(FOURTEENERS.map(p => p.name).concat(D().summits.map(s => s.peak)));
+  openSheet(id ? 'Edit summit' : 'Summit', `${datalists()}<datalist id="peakList">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist><form id="summitF">
+    ${field({ k: 'peak', label: 'Mountain', value: x.peak, list: 'peakList', ph: 'Quandary Peak', hint: '<span id="peakHint">Any mountain. Colorado 14ers fill in their height and spot.</span>' })}
+    <div class="two">${field({ k: 'status', label: 'This is', type: 'select', options: [['Climbed', 'Climbed it'], ['Planned', 'Planned (on a trip)'], ['Want to climb', 'Want to climb someday']], value: x.status || 'Climbed' })}${field({ k: 'date', label: 'Date', type: 'date', value: x.date })}</div>
+    <div class="two">${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(), value: x.trip_id })}${field({ k: 'elevation_ft', label: 'Height (ft)', type: 'number', value: x.elevation_ft })}</div>
+    ${peoplePicker(x.people)}
+    ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: x.notes, ph: 'Route, weather, how it went' })}
+    <details style="margin-top:8px"><summary class="small muted">Map spot</summary>${field({ k: 'latlong', label: 'Lat, long (filled in for you)', value: x.latlong, ph: '39.3973, -106.1064' })}</details>
+    <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn danger" data-click="deleteSummit" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
+    const f = body.querySelector('#summitF'), g = n => f.querySelector(`[name="${n}"]`);
+    const sync = () => { const p = findFourteener(g('peak').value); body.querySelector('#peakHint').textContent = p ? `${p.name}: ${fmt(p.ft)} ft, ${p.range}. One of Colorado's 14ers.` : 'Any mountain. Colorado 14ers fill in their height and spot.';
+      const v = g('elevation_ft').value; if (p && (!v || FOURTEENERS.some(q => String(q.ft) === v))) g('elevation_ft').value = p.ft; };
+    g('peak').addEventListener('input', sync); g('peak').addEventListener('change', sync); sync();
+    g('status').addEventListener('change', () => { if (g('status').value === 'Want to climb') g('date').value = ''; });
+    f.onsubmit = e => { e.preventDefault(); submit(async () => {
+      const rec = readForm(f); if (!rec.peak) throw new Error('Which mountain?');
+      const p = findFourteener(rec.peak);
+      if (p) { rec.peak = p.name; rec.elevation_ft = rec.elevation_ft || p.ft; rec.latlong = rec.latlong || `${p.ll[0]}, ${p.ll[1]}`; rec.range = p.range; }
+      if (rec.latlong && !parseLL(rec.latlong)) throw new Error('The map spot should look like 39.39, -106.10');
+      if (!p && !rec.latlong) { const hit = await lookupPeak(rec.peak); if (hit) { rec.latlong = hit.latlong; rec.elevation_ft = rec.elevation_ft || hit.ft; } }
+      if (rec.status === 'Want to climb') rec.date = rec.date || null;
+      rec.id = id || newId();
+      await save('summits', rec); toast(rec.status === 'Climbed' ? `⛰ ${rec.peak} logged` : 'Saved'); closeSheet(); refresh();
+    }); };
+  });
+}
+
 // ------------------------------------------------------------------ STORIES
 function renderStories() {
   const el = $('#page-stories'), q = UI.storyQuery.toLowerCase();
@@ -972,6 +1061,7 @@ function personHtml(id) {
       <div id="yearsTogether"></div>` : ''}
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
+    ${(() => { const sm = D().summits.filter(x => has(x, id) && (isMe || has(x, S.focus)) && (x.status || 'Climbed') === 'Climbed'); return sm.length ? `<div class="section"><h3>${isMe ? 'Summits' : 'Summits together'} (${sm.length})</h3></div><div class="card list">${sm.map(summitRow).join('')}</div>` : ''; })()}
     ${trips.length ? `<div class="section"><h3>Trips together (${trips.length})</h3></div>${trips.map(tripCard).join('')}` : ''}
     ${p.kind === 'family' && id !== S.focus && sharedStays(id).length ? `<div class="card"><b>Fill in ${esc(p.name)}'s nights</b><p class="small muted">${sharedStays(id).length} of ${esc(P0(S.focus).name)}'s stays are on trips you took together but don't list ${esc(p.name)} yet.</p><button class="btn small" data-click="shareStays" data-arg="${esc(id)}">Add ${esc(p.name)} to those stays</button></div>` : ''}
     ${p.kind === 'family' ? `<div class="section"><h3>Homes</h3><button class="btn small ghost" data-click="newHome" data-arg="${esc(id)}">+ Home</button></div>
@@ -1291,7 +1381,7 @@ async function flyover(id) {
 }
 
 // ------------------------------------------------------------------ MAP
-const mapOpts = { slept: true, routes: true, countries: false, states: false, year: 'All', trip: '', earth: {}, panelOpen: innerWidth > 640 };
+const mapOpts = { slept: true, routes: true, summits: true, peaksLeft: false, countries: false, states: false, year: 'All', trip: '', earth: {}, panelOpen: innerWidth > 640 };
 function renderMap() {
   const panel = $('#mapPanel'), P = F();
   const years = uniq(P.nights.map(n => n.d.slice(0, 4))).sort().reverse();
@@ -1302,7 +1392,9 @@ function renderMap() {
     <button class="btn small ghost" style="width:100%;margin:0 0 6px" data-click="whereWasI">🕰 Where was I?</button>
     <button class="btn small ghost" style="width:100%;margin:0 0 6px" data-click="familyPaths">👨‍👩‍👧 Family paths</button>
     <label><input type="checkbox" data-map="slept" ${mapOpts.slept ? 'checked' : ''}> Where I slept</label>
-    <label><input type="checkbox" data-map="routes" ${mapOpts.routes ? 'checked' : ''}> Flights and drives</label>
+    <label><input type="checkbox" data-map="routes" ${mapOpts.routes ? 'checked' : ''}> Flights, drives and hikes</label>
+    <label><input type="checkbox" data-map="summits" ${mapOpts.summits ? 'checked' : ''}> ⛰ Summits</label>
+    <label><input type="checkbox" data-map="peaksLeft" ${mapOpts.peaksLeft ? 'checked' : ''}> Colorado 14ers to go</label>
     <label><input type="checkbox" data-map="countries" ${mapOpts.countries ? 'checked' : ''}> Countries by nights</label>
     <label><input type="checkbox" data-map="states" ${mapOpts.states ? 'checked' : ''}> US states</label>
     <select id="mapYear" style="margin-top:6px"><option value="All">All years</option>${years.map(y => `<option ${mapOpts.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select>
@@ -1369,7 +1461,7 @@ async function drawMap(fit) {
     const g = L.featureGroup();
     P.legs.filter(l => inY(l.date) && inT(l.trip_id)).forEach(l => {
       const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
-      legLine(l, a, b, { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: isFlight(l) ? 1.6 : 2.6, opacity: .7, dashArray: isFlight(l) ? '4 4' : null })
+      legLine(l, a, b, legStyle(l, { weight: isFlight(l) ? 1.6 : 2.6, opacity: .7, dashArray: isFlight(l) ? '4 4' : undefined }))
         .bindPopup(`<b>${esc(l.name || '')}</b><br>${niceDate(l.date)} · ${fmt(l.miles)} mi<br>${esc((X().trip[l.trip_id] || {}).name || '')}<br>${(l.people || []).filter(p => p !== S.focus).map(p => esc(P0(p).name)).join(', ')}`).addTo(g);
     });
     mapLayers.routes = g.addTo(map);
@@ -1385,7 +1477,17 @@ async function drawMap(fit) {
     });
     mapLayers.slept = g.addTo(map);
   }
-  if (fit) { const layers = [mapLayers.slept, mapLayers.routes].filter(Boolean), b = layers.length ? L.featureGroup(layers).getBounds() : null; if (b && b.isValid()) map.fitBounds(b.pad(.15)); }
+  if (mapOpts.summits || mapOpts.peaksLeft) {
+    const g = L.featureGroup(), sm = summits(S.focus), done = new Set();
+    if (mapOpts.summits) sm.climbed.concat(sm.planned, sm.want).filter(x => (!isDate(x.date) || inY(x.date)) && inT(x.trip_id)).forEach(x => {
+      const ll = summitLL(x); if (!ll) return; const f = fourteenerOf(x); if (f && (x.status || 'Climbed') === 'Climbed') done.add(f.name);
+      summitMarker(x, ll).addTo(g);
+    });
+    if (mapOpts.peaksLeft) { sm.climbed.forEach(x => { const f = fourteenerOf(x); if (f) done.add(f.name); });
+      FOURTEENERS.filter(p => !done.has(p.name)).forEach(p => L.marker(p.ll, { icon: peakIcon('left') }).bindPopup(`<b>${esc(p.name)}</b><br>${fmt(p.ft)} ft · ${esc(p.range)}<br><a href="#" data-click="newSummitPeak" data-arg="${esc(p.name)}">+ Log it</a>`).addTo(g)); }
+    mapLayers.summits = g.addTo(map);
+  }
+  if (fit) { const layers = [mapLayers.slept, mapLayers.routes, mapLayers.summits].filter(Boolean), b = layers.length ? L.featureGroup(layers).getBounds() : null; if (b && b.isValid()) map.fitBounds(b.pad(.15)); }
   drawEarth();
 }
 function earthFolders() { return uniq(D().layers.flatMap(l => (l.geojson.features || []).map(f => f.properties.folder || l.name))); }
@@ -1706,7 +1808,7 @@ async function exportPhotos() {
   toast(`Saved ${paths.length - missing} photos${missing ? ` (${missing} could not be found)` : ''}.`);
 }
 // parents before children, so every reference already exists when a row lands
-const RESTORE_ORDER = ['countries', 'people', 'places', 'airports', 'trips', 'legs', 'stays', 'stories', 'photos', 'documents', 'wishes', 'packing', 'packing_checks', 'homes', 'layers', 'pins'];
+const RESTORE_ORDER = ['countries', 'people', 'places', 'airports', 'trips', 'legs', 'stays', 'summits', 'stories', 'photos', 'documents', 'wishes', 'packing', 'packing_checks', 'homes', 'layers', 'pins'];
 async function restoreBackup(file) {
   let data; try { data = JSON.parse(await file.text()); } catch (e) { throw new Error('That file is not a Miles Traveled backup.'); }
   if (!data || !Array.isArray(data.trips) || !Array.isArray(data.legs)) throw new Error('That file is not a Miles Traveled backup.');
@@ -1714,6 +1816,7 @@ async function restoreBackup(file) {
   if (!confirm(`Restore ${fmt(n)} rows from ${file.name}? Anything missing comes back, and matching rows go back to the backup's version. Nothing added since gets deleted.`)) return;
   for (const t of RESTORE_ORDER) {
     const rows = Array.isArray(data[t]) ? data[t] : [];
+    if (!rows.length || (S.missing || []).includes(t)) continue;
     for (let i = 0; i < rows.length; i += 500) { toast(`Restoring ${t}…`); await db.upsertMany(t, rows.slice(i, i + 500)); }
   }
   await load(); refresh(); toast(`Restored ${fmt(n)} rows.`);
@@ -1740,7 +1843,7 @@ function pinToPlace(id) {
 // ------------------------------------------------------------------ add menu & actions
 function addMenu() {
   openSheet('Add', `<div class="list">${[['imHere', '📍', "I'm here", 'Log tonight from your location'], ['newLeg', '✈︎', 'Flight or drive', 'Scan a boarding pass or pick places'], ['newStory', '✎', 'Story', 'Tie it to a trip, flight, stay or place'],
-    ['newStay', '🛏️', 'Stay', 'Where you slept'], ['newTrip', '🧳', 'Trip', 'With its flights, drives and stays'], ['addPhotos', '📸', 'Photos', 'For the current trip'], ['newPerson', '☺', 'Person', 'Someone you travel with'], ['newPlace', '📌', 'Place', 'A new spot on your map']]
+    ['newStay', '🛏️', 'Stay', 'Where you slept'], ['newTrip', '🧳', 'Trip', 'With its flights, drives and stays'], ['newSummit', '⛰', 'Summit', 'A mountain you climbed, or one you want to'], ['addPhotos', '📸', 'Photos', 'For the current trip'], ['newPerson', '☺', 'Person', 'Someone you travel with'], ['newPlace', '📌', 'Place', 'A new spot on your map']]
     .map(([c, e, t, s]) => `<div class="item tap" data-click="${c}" data-fresh="1"><span style="font-size:24px;width:34px;text-align:center">${e}</span><div class="grow"><div class="t">${t}</div><div class="s">${s}</div></div></div>`).join('')}</div>`);
 }
 async function confirmDel(table, id, what, cleanup) {
@@ -1771,6 +1874,9 @@ const ACTIONS = {
   mapTrip: a => { closeAll(); mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
   replay: () => { closeAll(); startReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, familyPaths: () => { closeAll(); startFamilyPaths(); }, flyover: a => { closeAll(); flyover(a); }, wrapped: a => wrapped(a || S.today.slice(0, 4)),
   deleteTrip: a => { if ((X().legsByTrip.get(a) || []).length || (X().staysByTrip.get(a) || []).length) return toast('Delete or move its flights, drives and stays first.', true); confirmDel('trips', a, 'this trip').then(() => closeAll()); },
+  mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
+  wantSummit: a => summitForm({ prefill: { peak: a, status: 'Want to climb', date: null } }),
+  planHike: () => tripForm(null, { trip_type: 'Hike', status: 'Planned' }), deleteSummit: a => confirmDel('summits', a, 'this summit'),
   deleteLeg: a => confirmDel('legs', a, 'this flight or drive'), deleteStay: a => confirmDel('stays', a, 'this stay'), deleteStory: a => confirmDel('stories', a, 'this story'),
   deletePhoto: a => { const p = D().photos.find(x => x.id === a); confirmDel('photos', a, 'this photo', () => db.removeFile(p.path)); },
   deleteDoc: a => confirmDel('documents', a, 'this document'), deletePerson: a => confirmDel('people', a, 'this person'), deleteHome: a => submit(async () => { await remove('homes', a); refresh(); }),

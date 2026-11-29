@@ -81,6 +81,20 @@ create table if not exists stays (
   check (leave > arrive)
 );
 
+-- Mountains climbed (Climbed), on a planned trip (Planned), or on the someday list (Want to climb).
+-- Colorado 14ers are built into the app; any other mountain keeps its own height and map spot here.
+create table if not exists summits (
+  id text primary key default substr(md5(random()::text), 1, 10),
+  peak text not null,
+  elevation_ft numeric, latlong text, range text,
+  date date,
+  status text default 'Climbed',
+  trip_id text references trips(id) on delete set null,
+  people text[] default '{}',
+  notes text,
+  created_at timestamptz default now()
+);
+
 create table if not exists stories (
   id text primary key default substr(md5(random()::text), 1, 10),
   date date, title text, body text,
@@ -209,6 +223,9 @@ create policy family_all on layers for all to authenticated using (is_member()) 
 alter table pins enable row level security;
 drop policy if exists family_all on pins;
 create policy family_all on pins for all to authenticated using (is_member()) with check (is_member());
+alter table summits enable row level security;
+drop policy if exists family_all on summits;
+create policy family_all on summits for all to authenticated using (is_member()) with check (is_member());
 alter table routes enable row level security;
 drop policy if exists family_all on routes;
 create policy family_all on routes for all to authenticated using (is_member()) with check (is_member());

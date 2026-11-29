@@ -264,3 +264,9 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .road-note.hidden { display: none; }
 .pick.groups { margin-bottom: 6px; }
 .pick.groups label { border-style: dashed; }
+
+/* summits on the map: filled = climbed, outlined = planned or someday, faint = a 14er still to go */
+.peak-pin { background: none; border: 0; font-size: 16px; line-height: 18px; text-align: center; text-shadow: 0 0 2px #fff, 0 0 3px #fff; }
+.peak-pin.done { color: #7a3e12; }
+.peak-pin.planned, .peak-pin.want { color: #fff; -webkit-text-stroke: 1.5px #2f8f4e; }
+.peak-pin.left { color: #8a8f93; opacity: .55; font-size: 12px; }

@@ -5,7 +5,7 @@ export const SCHENGEN = ['Austria','Belgium','Bulgaria','Croatia','Czechia','Den
   'Portugal','Romania','Slovakia','Slovenia','Spain','Sweden','Switzerland'];
 export const CONTINENTS = ['North America','South America','Europe','Africa','Asia','Oceania','Antarctica'];
 export const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-export const TRIP_TYPES = ['Missions', 'Family', 'Work', 'Fun', 'Other'];
+export const TRIP_TYPES = ['Missions', 'Family', 'Work', 'Fun', 'Hike', 'Other'];
 // fixed categorical order (validated palette); anything past 7 folds into "other"
 export const SERIES = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','var(--s6)','var(--s7)','var(--s8)'];
 export const OTHER = 'var(--s-other)';
