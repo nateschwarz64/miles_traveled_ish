@@ -145,6 +145,14 @@ create table if not exists pins (
   trip_id text references trips(id) on delete set null
 );
 
+-- Road routes for drives, fetched once from a free router by the app and kept here so they aren't
+-- fetched again. key = rounded "lat,lng;lat,lng" of the two ends; geom = encoded polyline, null = no road route.
+create table if not exists routes (
+  key text primary key,
+  geom text,
+  created_at timestamptz default now()
+);
+
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.
 create or replace function is_member() returns boolean
@@ -200,6 +208,9 @@ create policy family_all on layers for all to authenticated using (is_member()) 
 alter table pins enable row level security;
 drop policy if exists family_all on pins;
 create policy family_all on pins for all to authenticated using (is_member()) with check (is_member());
+alter table routes enable row level security;
+drop policy if exists family_all on routes;
+create policy family_all on routes for all to authenticated using (is_member()) with check (is_member());
 
 -- Private bucket for photos and faces.
 insert into storage.buckets (id, name, public) values ('photos', 'photos', false) on conflict (id) do nothing;
