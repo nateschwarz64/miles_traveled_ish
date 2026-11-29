@@ -2,6 +2,8 @@
 import { isDate, addDays, parseLL, groupBy, sum, uniq, hav, num, todayLocal, newId } from './util.js';
 
 export const TABLES = ['people','homes','countries','places','airports','trips','legs','stays','stories','photos','documents','wishes','packing','packing_checks','layers','pins'];
+// tables added by later SQL updates: the app still loads before they exist, and says which update to run
+export const OPTIONAL = { summits: 15 };
 export const KEY = { places: 'place', airports: 'code', countries: 'country' };
 const keyOf = t => KEY[t] || 'id';
 
@@ -20,6 +22,8 @@ function supabaseAdapter(cfg) {
     async loadAll() {
       const out = {};
       await Promise.all(TABLES.map(async t => { out[t] = check(await sb.from(t).select('*').range(0, 19999)); }));
+      out.missing = [];
+      await Promise.all(Object.keys(OPTIONAL).map(async t => { const { data, error } = await sb.from(t).select('*').range(0, 19999); if (error) { out[t] = []; out.missing.push(t); } else out[t] = data; }));
       return out;
     },
     async upsert(t, row) { return check(await sb.from(t).upsert(row).select().single()); },
@@ -41,7 +45,7 @@ function supabaseAdapter(cfg) {
 }
 // In-memory copy (used by the test harness, and for a quick look before Supabase is set up)
 function localAdapter(seed) {
-  const db = JSON.parse(JSON.stringify(seed)); TABLES.forEach(t => db[t] = db[t] || []);
+  const db = JSON.parse(JSON.stringify(seed)); TABLES.concat(Object.keys(OPTIONAL)).forEach(t => db[t] = db[t] || []);
   const files = {};
   return {
     kind: 'local',
@@ -72,9 +76,13 @@ export const S = { D: null, X: null, me: null, focus: null, today: todayLocal() 
 
 export async function load() {
   S.D = await db.loadAll();
+  S.missing = S.D.missing || []; delete S.D.missing;
+  Object.keys(OPTIONAL).forEach(t => S.D[t] = S.D[t] || []);
   derive();
 }
+function needTable(t) { if ((S.missing || []).includes(t)) throw new Error(`Run update ${OPTIONAL[t]} in Supabase first (SQL Editor), then reload the app.`); }
 export async function save(table, row) {
+  needTable(table);
   const saved = await db.upsert(table, row);
   const k = keyOf(table), list = S.D[table], i = list.findIndex(r => r[k] === saved[k]);
   if (i >= 0) list[i] = saved; else list.push(saved);
@@ -82,6 +90,7 @@ export async function save(table, row) {
   return saved;
 }
 export async function saveMany(table, rows) {
+  needTable(table);
   await db.upsertMany(table, rows);
   const k = keyOf(table);
   rows.forEach(row => { const i = S.D[table].findIndex(r => r[k] === row[k]); if (i >= 0) S.D[table][i] = Object.assign(S.D[table][i], row); else S.D[table].push(row); });
@@ -122,6 +131,7 @@ export function derive() {
   X.storiesByTrip = groupBy(D.stories, s => s.trip_id || '');
   X.photosByTrip = groupBy(D.photos, p => p.trip_id || '');
   X.pinsByTrip = groupBy(D.pins, p => p.trip_id || '');
+  X.summitsByTrip = groupBy(D.summits || [], s => s.trip_id || '');
   X.countryOf = p => (X.place[p] || {}).country || '';
   X.stateOf = p => (X.place[p] || {}).state || '';
   X.family = D.people.filter(p => p.kind === 'family');
@@ -195,7 +205,7 @@ export function person(pid) {
   }
   const homeNow = homes.length ? homes[homes.length - 1].place : '';
   const homeCountry = X.countryOf(homeNow) || (nights.length ? mode(nights.map(n => n.country)) : 'United States');
-  const tripIds = uniq(legs.map(l => l.trip_id).concat(stays.map(s => s.trip_id)).filter(Boolean));
+  const tripIds = uniq(legs.map(l => l.trip_id).concat(stays.map(s => s.trip_id), (D.summits || []).filter(s => has(s, pid)).map(s => s.trip_id)).filter(Boolean));
   const trips = tripIds.map(id => X.trip[id]).filter(Boolean);
   const flights = legs.filter(isFlight);
   const miles = sum(legs, l => l.miles), flightMiles = sum(flights, l => l.miles);
@@ -228,7 +238,7 @@ export function person(pid) {
     continents: uniq(visited.map(c => X.continent[c]).filter(Boolean)),
   };
   const mine = new Set(tripIds);
-  const lonely = D.trips.filter(t => !(X.legsByTrip.get(t.id) || []).length && !(X.staysByTrip.get(t.id) || []).length);
+  const lonely = D.trips.filter(t => !mine.has(t.id) && !(X.legsByTrip.get(t.id) || []).length && !(X.staysByTrip.get(t.id) || []).length && !(X.summitsByTrip.get(t.id) || []).length);
   const allMine = trips.concat(lonely);
   P.current = allMine.filter(t => isDate(t.start_date) && t.start_date <= today && (!isDate(t.end_date) || t.end_date >= today)).sort((a, b) => a.start_date < b.start_date ? 1 : -1)[0] || null;
   P.upcoming = allMine.filter(t => isDate(t.start_date) && t.start_date > today).sort((a, b) => a.start_date < b.start_date ? -1 : 1);
@@ -274,5 +284,13 @@ export function schengenUsed(P, asOf, extra) {
   let used = 0;
   for (let d = addDays(asOf, -179); d <= asOf; d = addDays(d, 1)) if (SCHENGEN.includes(c[d]) || SCHENGEN.includes(c[addDays(d, -1)])) used++;
   return used;
+}
+// Hikes: a trip of type Hike, or one with a hike leg or a summit on it
+export const isHikeTrip = t => !!t && (t.trip_type === 'Hike' || (S.X.legsByTrip.get(t.id) || []).some(l => l.mode === 'Hike') || (S.X.summitsByTrip.get(t.id) || []).length > 0);
+// someone's summits: climbed ones (newest first), planned ones, and the wish list
+export function summits(pid) {
+  const mine = (S.D.summits || []).filter(s => has(s, pid));
+  const by = st => mine.filter(s => (s.status || 'Climbed') === st);
+  return { climbed: by('Climbed').sort((a, b) => String(b.date || '') < String(a.date || '') ? -1 : 1), planned: by('Planned').sort((a, b) => String(a.date || '9') < String(b.date || '9') ? -1 : 1), want: by('Want to climb') };
 }
 export { hav };
