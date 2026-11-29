@@ -388,7 +388,7 @@ function dayNight(arg) {
     const f = body.querySelector('#nightF');
     const go = place => submit(async () => {
       const n = Math.max(1, Math.min(60, Math.round(num(f.querySelector('[name=nights]').value) || 1)));
-      if (place != null) { checkPlace(place); if (!place) throw new Error('Pick a place.'); }
+      if (place != null) { place = await placeFor(place); if (!place) throw new Error('Pick a place.'); }
       await setNights(id, d, n, place, f.querySelector('[name=transit]').checked);
       toast('Saved'); closeSheet(); refresh();
     });
@@ -451,7 +451,7 @@ function tripHtml(id) {
       ${cost ? statCard('$' + fmt(cost), `$${fmt1(miles ? cost / miles : 0)}/mile · $${fmt(nightsN ? cost / nightsN : 0)}/night`) : ''}</div>
     ${t.notes ? `<p class="small muted">${esc(t.notes)}</p>` : ''}
     <div class="row wrap" style="gap:8px;margin:12px 0">
-      <button class="btn small" data-click="editTrip" data-arg="${esc(id)}">Edit</button><button class="btn small" data-click="dayByDay" data-arg="${esc(id)}">📅 Day by day</button><button class="btn small ghost" data-click="newLeg" data-arg="${esc(id)}">+ Flight/drive</button>
+      <button class="btn small" data-click="editTrip" data-arg="${esc(id)}">✎ Edit name &amp; dates</button><button class="btn small" data-click="dayByDay" data-arg="${esc(id)}">📅 Day by day</button><button class="btn small ghost" data-click="newLeg" data-arg="${esc(id)}">+ Flight/drive</button>
       <button class="btn small ghost" data-click="newStay" data-arg="${esc(id)}">+ Stay</button><button class="btn small ghost" data-click="newStory" data-arg="${esc(id)}">+ Story</button><button class="btn small gold" data-click="flyover" data-arg="${esc(id)}">🎬 Fly this trip</button>
       <button class="btn small ghost" data-click="addPhotos" data-arg="${esc(id)}">+ Photos</button><button class="btn small ghost" data-click="mapTrip" data-arg="${esc(id)}">Big map</button></div>
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
@@ -490,18 +490,35 @@ function readForm(root) {
   return out;
 }
 // tap faces to say who was there; type a new name to add someone
+const isGroup = id => P0(id).kind === 'group';
+const membersOf = id => (P0(id).members || []).filter(m => X().person[m]);
+const pickChip = (id, on) => `<label>${avatar(id, 24)}<input type="checkbox" name="people" value="${esc(id)}" ${on ? 'checked' : ''}>${esc(P0(id).name)}</label>`;
 function peoplePicker(selected = []) {
-  const ids = uniq(selected.concat(X().family.map(p => p.id)).concat(companions(S.focus).slice(0, 14).map(c => c.id)));
-  return `<label>Who was there</label><div class="pick" id="peoplePick">${ids.map(id => `<label>${avatar(id, 24)}<input type="checkbox" name="people" value="${esc(id)}" ${selected.includes(id) ? 'checked' : ''}>${esc(P0(id).name)}</label>`).join('')}</div>
+  const ids = uniq(selected.concat(X().family.map(p => p.id)).concat(companions(S.focus).map(c => c.id))).filter(id => !isGroup(id)).slice(0, Math.max(16, selected.length));
+  // groups: tapping one ticks everyone in it (each still counts as themselves), and tags the group too
+  const groups = uniq(selected.filter(isGroup).concat(D().people.filter(p => p.kind === 'group' && (p.members || []).length).map(p => p.id)));
+  return `<label>Who was there</label>${groups.length ? `<div class="pick groups" id="groupPick">${groups.map(id => `<label title="${esc(membersOf(id).map(m => P0(m).name).join(', '))}"><span class="av" style="width:24px;height:24px;font-size:12px">👥</span><input type="checkbox" name="people" value="${esc(id)}" data-group="${esc(id)}" ${selected.includes(id) ? 'checked' : ''}>${esc(P0(id).name)}</label>`).join('')}</div>` : ''}
+    <div class="pick" id="peoplePick">${ids.map(id => pickChip(id, selected.includes(id))).join('')}</div>
     <div class="row" style="margin-top:6px" data-skip><input id="newPersonName" placeholder="Add someone else…" list="peopleList"><button type="button" class="btn small ghost" data-click="addPickPerson">Add</button></div>`;
 }
 async function addPickPerson() {
   const inp = $('#newPersonName'), name = inp.value.trim(); if (!name) return;
   let p = D().people.find(x => x.name.toLowerCase() === name.toLowerCase());
-  if (!p) p = await save('people', { id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3), name, kind: /team|group|family/i.test(name) ? 'group' : 'person' });
+  if (!p) p = await save('people', { id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3), name, kind: 'person' });
+  if (p.kind === 'group') { const g = $(`#groupPick input[value="${CSS.escape(p.id)}"]`); if (g) { g.checked = true; tickGroup(g); inp.value = ''; return; } }
   if (!$(`#peoplePick input[value="${CSS.escape(p.id)}"]`)) $('#peoplePick').insertAdjacentHTML('beforeend', `<label>${avatar(p, 24)}<input type="checkbox" name="people" value="${esc(p.id)}" checked>${esc(p.name)}</label>`);
   else $(`#peoplePick input[value="${CSS.escape(p.id)}"]`).checked = true;
   inp.value = ''; hydrateImages($('#peoplePick'));
+}
+// a group chip was tapped: tick or untick its members along with it (adding faces that aren't shown yet)
+function tickGroup(el) {
+  const box = el.closest('form') || document;
+  const otherOn = new Set([...box.querySelectorAll('[data-group]:checked')].filter(g => g !== el).flatMap(g => membersOf(g.value)));
+  membersOf(el.value).forEach(m => {
+    let cb = box.querySelector(`#peoplePick input[value="${CSS.escape(m)}"]`);
+    if (!cb && el.checked) { box.querySelector('#peoplePick').insertAdjacentHTML('beforeend', pickChip(m, true)); cb = box.querySelector(`#peoplePick input[value="${CSS.escape(m)}"]`); hydrateImages(box.querySelector('#peoplePick')); }
+    if (cb && (el.checked || (!otherOn.has(m) && m !== S.focus))) cb.checked = el.checked; // unticking a group never unticks you
+  });
 }
 function datalists() {
   return `<datalist id="placesList">${D().places.map(p => `<option value="${esc(p.place)}">`).join('')}</datalist>
@@ -512,8 +529,28 @@ function tripOptions(blank = true) {
   const sorted = D().trips.slice().sort((a, b) => String(b.start_date || '') < String(a.start_date || '') ? -1 : 1);
   return (blank ? [['', '— none —']] : []).concat(sorted.map(t => [t.id, `${t.name} (${yearOfTrip(t) || '?'})`]));
 }
-function checkPlace(name) { if (name && !X().place[name]) throw new Error(`"${name}" isn't in your places yet. Pick one from the list, or add it with + New place.`); }
-const placeHint = '<a href="#" data-click="newPlace">+ New place</a>';
+// Type any town or spot: one of your places is used if it matches, otherwise it's looked up on the map
+// (OpenStreetMap's free search) and added to your places for you. Returns the place's name.
+async function placeFor(name) {
+  name = String(name || '').trim(); if (!name) return name;
+  if (X().place[name]) return name;
+  const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || D().places.find(p => p.place.toLowerCase().startsWith(lc + ','));
+  if (mine) return mine.place;
+  const search = async extra => { try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&accept-language=en${extra}&q=${encodeURIComponent(name)}`); return r.ok ? await r.json() : []; } catch (e) { return null; } };
+  let j = await search('&featureType=settlement'); if (j && !j.length) j = await search('');
+  if (j === null) throw new Error(`Couldn't look up "${name}" (are you offline?). Try again, or add it with + New place.`);
+  if (!j.length) throw new Error(`Couldn't find "${name}" on the map. Try adding the state or country, like "Vail, Colorado".`);
+  const hit = j[0], g = addressToPlace(hit.address || {}), town = ['city', 'town', 'village', 'hamlet', 'suburb', 'municipality'].includes(hit.addresstype);
+  const city = town ? (g.city || hit.name) : (hit.name || g.city || name.split(',')[0].trim());
+  const country = (D().countries.find(c => c.country.toLowerCase() === g.country.toLowerCase()) || {}).country;
+  if (!country) throw new Error(`Found ${hit.display_name}, but "${g.country}" isn't in your countries. Add it with + New place.`);
+  const state = country === 'United States' ? g.state : null, place = [city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ');
+  if (X().place[place]) return place;
+  await save('places', { place, city, state, country, latlong: `${(+hit.lat).toFixed(5)}, ${(+hit.lon).toFixed(5)}` });
+  toast(`Added ${place} to your places`);
+  return place;
+}
+const placeHint = 'Type any town. New ones are found and added for you. <a href="#" data-click="newPlace">+ New place</a>';
 async function submit(fn) { try { await fn(); } catch (err) { toast(err.message, true); } }
 function overlapCheck(rec) {
   const clash = D().stays.find(s => s.id !== rec.id && (s.people || []).some(p => (rec.people || []).includes(p)) && s.arrive < rec.leave && rec.arrive < s.leave);
@@ -537,13 +574,15 @@ function tripForm(id) {
     <button class="btn" style="width:100%;margin-top:16px">${isNew ? 'Save trip' : 'Save changes'}</button></form>`, body => {
     body.querySelector('#tripF').onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(e.target), who = rec.people || [S.focus]; delete rec.people;
-      checkPlace(rec.place);
+      rec.place = await placeFor(rec.place) || null;
       if (!rec.name) throw new Error('Give the trip a name.');
       if (rec.start_date && rec.end_date && rec.end_date < rec.start_date) throw new Error('The end is before the start.');
       if (isNew) {
         rec.id = newId();
-        const legs = [...body.querySelectorAll('#legRows .leg-row')].map(r => legFromRow(r, rec.id, who)).filter(Boolean);
-        const stays = [...body.querySelectorAll('#stayRows .leg-row')].map(r => readRow(r)).filter(s => s.place).map(s => { checkPlace(s.place); if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: who, confidence: 'Logged' }; overlapCheck(st); return st; });
+        const legs = []; for (const r of body.querySelectorAll('#legRows .leg-row')) { const l = await legFromRow(r, rec.id, who); if (l) legs.push(l); }
+        const rows = [...body.querySelectorAll('#stayRows .leg-row')].map(r => readRow(r)).filter(s => s.place);
+        for (const s of rows) s.place = await placeFor(s.place);
+        const stays = rows.map(s => { if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: who, confidence: 'Logged' }; overlapCheck(st); return st; });
         await save('trips', rec); if (legs.length) await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
         toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id);
       } else { rec.id = id; await save('trips', rec); toast('Saved'); closeSheet(); refresh(); }
@@ -560,8 +599,10 @@ function endpoint(v, mode) {
   if (X().place[v]) return { code: '', place: v, ll: X().ll[v] };
   return null;
 }
-function legFromRow(r, tripId, who) {
+async function legFromRow(r, tripId, who) {
   const o = readRow(r); if (!o.from && !o.to) return null;
+  if (!endpoint(o.from, o.mode)) o.from = await placeFor(o.from);
+  if (!endpoint(o.to, o.mode)) o.to = await placeFor(o.to);
   const a = endpoint(o.from, o.mode), b = endpoint(o.to, o.mode);
   if (!a || !b) throw new Error(`${o.from} → ${o.to}: use an airport code from your list or one of your places.`);
   const auto = Math.round(hav(a.ll, b.ll) * (o.mode === 'Flight' ? 1 : 1.25));
@@ -582,7 +623,6 @@ function legForm({ id, trip, prefill, title } = {}) {
     ${peoplePicker(l.people)}
     <div class="two">${field({ k: 'name', label: 'Name', value: l.name, ph: 'DEN → LGW' })}${field({ k: 'flight_no', label: 'Flight number', value: l.flight_no, ph: 'UA 123' })}</div>
     <div class="two">${field({ k: 'class', label: 'Class', type: 'select', options: ['', 'Economy', 'Premium', 'Business', 'First'], value: l.class })}${field({ k: 'cost', label: 'Cost ($)', type: 'number', value: l.cost })}</div>
-    ${field({ k: 'same_day', label: 'Day trip', type: 'check', text: 'Came back the same day (doesn\'t change where you slept)', value: l.same_day })}
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: l.notes })}
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn ghost" data-click="returnLeg" data-arg="${esc(id)}">⇄ Return</button><button type="button" class="btn danger" data-click="deleteLeg" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#legF'), g = n => f.querySelector(`[name="${n}"]`);
@@ -604,8 +644,9 @@ function legForm({ id, trip, prefill, title } = {}) {
     f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
-      checkPlace(rec.from_place); checkPlace(rec.to_place);
+      rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
       if (!rec.from_place || !rec.to_place) throw new Error('Pick where it started and ended.');
+      if (!rec.miles) { const a = X().ll[rec.from_place], b = X().ll[rec.to_place]; if (a && b) rec.miles = Math.round(hav(a, b) * (rec.mode === 'Flight' ? 1 : 1.25)); }
       if (rec.mode !== 'Flight') { rec.from_airport = null; rec.to_airport = null; }
       for (const side of ['from', 'to']) {
         const code = rec[side + '_airport'] = rec[side + '_airport'] ? rec[side + '_airport'].toUpperCase() : null;
@@ -633,7 +674,7 @@ function stayForm({ id, trip, prefill } = {}) {
     const f = body.querySelector('#stayF');
     f.querySelector('[name=arrive]').addEventListener('change', e => { const lv = f.querySelector('[name=leave]'); if (!lv.value || lv.value <= e.target.value) lv.value = addDays(e.target.value, 1); });
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
-      const rec = readForm(f); checkPlace(rec.place);
+      const rec = readForm(f); rec.place = await placeFor(rec.place);
       if (!rec.place) throw new Error('Pick a place.');
       if (!rec.leave || rec.leave <= rec.arrive) throw new Error('"Morning you left" must be after the first night.');
       rec.id = id || newId(); overlapCheck(rec);
@@ -644,7 +685,9 @@ function stayForm({ id, trip, prefill } = {}) {
 
 async function reverseGeocode(lat, lon) {
   const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&accept-language=en&lat=${lat}&lon=${lon}`);
-  const j = await r.json(), a = j.address || {};
+  const j = await r.json(); return addressToPlace(j.address || {});
+}
+function addressToPlace(a) {
   let country = a.country || ''; const alias = { 'United States of America': 'United States', 'South Korea': 'Korea, South', 'Myanmar': 'Myanmar (Burma)', 'Czech Republic': 'Czechia' };
   country = alias[country] || country;
   return { city: a.city || a.town || a.village || a.municipality || a.county || '', state: country === 'United States' ? (a.state || '') : '', country };
@@ -696,7 +739,7 @@ function storyForm({ id, trip, prefill } = {}) {
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
       if (!rec.body && !rec.title) throw new Error('Write something first.');
-      checkPlace(rec.place);
+      rec.place = await placeFor(rec.place) || null;
       if (!rec.place && rec.stay_id) rec.place = (D().stays.find(x => x.id === rec.stay_id) || {}).place || null;
       rec.id = id || newId(); if (!id) rec.author = S.me ? S.me.id : null;
       await save('stories', rec);
@@ -767,7 +810,7 @@ async function imHere() {
       placeForm({ prefill: pre, after: name => { showSheet(); const i = $('#hereF [name=place]'); if (i) i.value = name; } });
     }); };
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
-      const rec = readForm(f); if (!rec.place) throw new Error('Pick a place.'); checkPlace(rec.place);
+      const rec = readForm(f); if (!rec.place) throw new Error('Pick a place.'); rec.place = await placeFor(rec.place);
       const who = rec.people && rec.people.length ? rec.people : [S.focus], today = S.today, tomorrow = addDays(today, 1);
       // extend yesterday's stay in the same place, otherwise start a new one; trim anything already covering tonight
       for (const st of D().stays.filter(s => s.arrive <= today && today < s.leave && (s.people || []).some(p => who.includes(p)))) {
@@ -870,8 +913,8 @@ function familyFrames(metric) {
 }
 function renderPeople() {
   const el = $('#page-people'), me = P0(S.focus), comps = companions(S.focus);
-  const fam = X().family, people = comps.filter(c => P0(c.id).kind !== 'group'), groups = comps.filter(c => P0(c.id).kind === 'group');
-  el.innerHTML = `<div class="row between"><h1>People</h1><button class="btn small" data-click="newPerson">+ Person</button></div>
+  const fam = X().family, people = comps.filter(c => P0(c.id).kind !== 'group'), groups = comps.filter(c => P0(c.id).kind === 'group'), allGroups = D().people.filter(p => p.kind === 'group').sort((a, b) => a.name.localeCompare(b.name));
+  el.innerHTML = `<div class="row between"><h1>People</h1><div class="row" style="gap:6px"><button class="btn small ghost" data-click="newGroup">+ Group</button><button class="btn small" data-click="newPerson">+ Person</button></div></div>
     <div class="section"><h2>Who ${esc(me.name)} travels with</h2></div>
     <div class="card"><div class="seg" style="margin-bottom:10px">${[['miles', 'Miles together'], ['trips', 'Trips together'], ['legs', 'Flights & drives']].map(([k, l]) => `<button class="${UI.raceMetric === k ? 'on' : ''}" data-click="raceMetric" data-arg="${k}">${l}</button>`).join('')}</div><div id="race"></div>
       <p class="tiny muted" style="margin:8px 0 0">Cumulative ${UI.raceMetric === 'miles' ? 'miles' : UI.raceMetric} with each person, year by year. Add faces by tapping someone below.</p></div>
@@ -882,7 +925,7 @@ function renderPeople() {
       `<div class="card"><b>👨‍👩‍👧 Family profiles</b><p class="small muted">Tap someone below and mark them as family. They get their own map, stats and Wrapped, a login with their email, and you can race each other on miles and countries.</p></div>`}
     <div class="section"><h2>Travel companions</h2><span class="kicker">${people.length}</span></div>
     <div class="people-grid">${people.map(c => `<div class="person" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 64)}<div class="n">${esc(P0(c.id).name)}</div><div class="s mono">${fmt(c.miles)} mi · ${c.trips} trip${c.trips === 1 ? '' : 's'}</div></div>`).join('') || '<div class="empty">Tag people on flights and drives to see them here.</div>'}</div>
-    ${groups.length ? `<div class="section"><h2>Teams and groups</h2></div><div class="card list">${groups.map(c => `<div class="item tap" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 32)}<div class="grow"><div class="t">${esc(P0(c.id).name)}</div><div class="s">${c.trips} trips · since ${yearOf(c.first) || '?'}</div></div><b class="mono">${fmt(c.miles)} mi</b></div>`).join('')}</div>` : ''}
+    ${allGroups.length ? `<div class="section"><h2>Groups</h2><button class="btn small ghost" data-click="newGroup">+ Group</button></div><div class="card list">${allGroups.map(g => { const c = groups.find(x => x.id === g.id) || { trips: 0, miles: 0 }, m = membersOf(g.id); return `<div class="item tap" data-click="person" data-arg="${esc(g.id)}">${avatar(g.id, 32)}<div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${m.length ? esc(m.map(x => P0(x).name).join(', ')) : 'Tap to add who\'s in it'}${c.trips ? ` · ${c.trips} trips` : ''}</div></div>${c.miles ? `<b class="mono">${fmt(c.miles)} mi</b>` : ''}</div>`; }).join('')}</div>` : ''}
     ${fam.filter(p => p.id !== S.focus).length ? '' : ''}`;
   race($('#race'), raceFrames(S.focus, UI.raceMetric), { unit: UI.raceMetric === 'miles' ? 'mi' : UI.raceMetric === 'trips' ? 'trips' : 'legs' });
   if (fam.length > 1) race($('#famRace'), familyFrames(UI.famMetric || 'miles'), { unit: UI.famMetric === 'countries' ? 'countries' : 'mi', top: fam.length });
@@ -909,6 +952,7 @@ function personHtml(id) {
       <div class="small muted">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' : 'Travel companion'}${p.email ? ' · ' + esc(p.email) : ''}</div>
       <div class="row wrap" style="gap:6px;margin-top:8px"><button class="btn small ghost" data-click="facePhoto" data-arg="${esc(id)}">📷 ${p.photo ? 'Change' : 'Add'} photo</button><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Edit</button>
       ${p.kind === 'family' && id !== S.focus ? `<button class="btn small gold" data-click="focus" data-arg="${esc(id)}">View as ${esc(p.name)}</button>` : ''}</div></div></div>
+    ${p.kind === 'group' ? `<div class="section"><h3>Who's in it</h3><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Change</button></div>${membersOf(id).length ? `<div class="people-grid">${membersOf(id).map(m => `<div class="person" data-click="person" data-arg="${esc(m)}">${avatar(m, 56)}<div class="n">${esc(P0(m).name)}</div></div>`).join('')}</div>` : '<div class="empty">No one yet. Tap Change to pick who\'s in this group.</div>'}` : ''}
     ${Q ? `<div class="section"><h3>${esc(p.name)}'s travel</h3></div><div class="grid">${statCard(fmt(Q.miles), 'miles')}${statCard(Q.visited.length, 'countries')}${statCard(Q.states50.length + '/50', 'states')}${statCard(fmt1(Q.miles / EARTH) + '×', 'around the Earth')}</div>` : ''}
     ${!isMe && c ? `<div class="section"><h3>With ${esc(P0(S.focus).name)}</h3></div>
       <div class="grid">${statCard(fmt(c.miles), 'miles together')}${statCard(c.trips, 'trips together')}${statCard(c.legs, 'flights & drives')}${statCard(countries.length, 'countries together')}</div>
@@ -925,19 +969,44 @@ function sharedStays(id) {
   const trips = new Set(D().legs.filter(l => has(l, id) && l.trip_id).map(l => l.trip_id));
   return D().stays.filter(s => trips.has(s.trip_id) && has(s, S.focus) && !has(s, id));
 }
-function personForm(id) {
-  const p = id ? X().person[id] : { kind: 'person' };
-  openSheet(id ? 'Edit person' : 'New person', `<form id="personF">${field({ k: 'name', label: 'Name', value: p.name })}
-    ${field({ k: 'kind', label: 'Who they are', type: 'select', options: [['family', 'Family (own profile and login)'], ['person', 'Travel companion'], ['group', 'Team or group']], value: p.kind })}
-    ${field({ k: 'email', label: 'Email (family only, for signing in)', type: 'email', value: p.email })}
-    ${field({ k: 'birthday', label: 'Birthday', type: 'date', value: p.birthday })}
+// people a group probably has: whoever is on at least half of the rows tagged with it
+function suggestMembers(gid) {
+  const rows = D().legs.concat(D().stays).filter(r => has(r, gid)); if (!rows.length) return [];
+  const n = {}; rows.forEach(r => (r.people || []).forEach(x => { if (x !== gid && !isGroup(x)) n[x] = (n[x] || 0) + 1; }));
+  return Object.keys(n).filter(x => n[x] >= rows.length / 2);
+}
+function personForm(id, kind) {
+  const p = id ? X().person[id] : { kind: kind || 'person' };
+  const mem = id && p.kind === 'group' ? ((p.members || []).length ? p.members : suggestMembers(id)) : [];
+  const everyone = D().people.filter(x => x.kind !== 'group' && x.id !== id).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
+  const tagged = id && p.kind === 'group' ? D().legs.concat(D().stays).filter(r => has(r, id)).length : 0;
+  openSheet(id ? 'Edit ' + (p.kind === 'group' ? 'group' : 'person') : kind === 'group' ? 'New group' : 'New person', `<form id="personF">${field({ k: 'name', label: 'Name', value: p.name, ph: kind === 'group' ? 'Family, Roommates, Church team…' : '' })}
+    ${field({ k: 'kind', label: 'This is', type: 'select', options: [['person', 'A travel companion'], ['family', 'Family with their own login, map and stats'], ['group', 'A group of people (like Family or a team)']], value: p.kind })}
+    <div data-show="group"><label>Who's in it</label><div class="pick" id="memberPick" data-skip>${everyone.map(x => `<label>${avatar(x.id, 24)}<input type="checkbox" name="members" value="${esc(x.id)}" ${mem.includes(x.id) ? 'checked' : ''}>${esc(x.name)}</label>`).join('')}</div>
+      <div class="row" style="margin-top:6px" data-skip><input id="newMemberName" placeholder="Add someone new…"><button type="button" class="btn small ghost" data-click="addMember">Add</button></div>
+      <p class="tiny muted" style="margin:6px 0 0">On any flight, drive or stay, tap the group to tick everyone in it at once. Each person still counts on their own.</p>
+      ${tagged ? `<label class="check" data-skip style="margin-top:8px"><input type="checkbox" id="tagPast"> Also add these people to the ${tagged} flights, drives and stays already marked ${esc(p.name)}</label>` : ''}</div>
+    <div data-show="family">${field({ k: 'email', label: 'Email they sign in with', type: 'email', value: p.email })}</div>
+    <div data-show="person family">${field({ k: 'birthday', label: 'Birthday', type: 'date', value: p.birthday })}</div>
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: p.notes })}
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id && id !== (S.me || {}).id ? `<button type="button" class="btn danger" data-click="deletePerson" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
-    body.querySelector('#personF').onsubmit = e => { e.preventDefault(); submit(async () => {
+    const f = body.querySelector('#personF'), kindSel = f.querySelector('[name=kind]');
+    const show = () => f.querySelectorAll('[data-show]').forEach(d => d.style.display = d.dataset.show.split(' ').includes(kindSel.value) ? '' : 'none');
+    kindSel.addEventListener('change', show); show();
+    f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(e.target); if (!rec.name) throw new Error('Add a name.');
       if (rec.kind !== 'family') rec.email = rec.email || null;
+      if (rec.kind === 'group') { rec.members = [...f.querySelectorAll('#memberPick input:checked')].map(i => i.value); rec.birthday = null; }
+      else if (p.kind === 'group') rec.members = [];
       rec.id = id || rec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3);
-      await save('people', rec); toast('Saved'); closeSheet(); refresh();
+      try { await save('people', rec); }
+      catch (err) { if (/members/.test(err.message)) throw new Error('Run update 14 in Supabase first, then save the group again.'); throw err; }
+      const past = f.querySelector('#tagPast');
+      if (past && past.checked && rec.members.length) for (const t of ['legs', 'stays']) {
+        const rows = D()[t].filter(r => has(r, rec.id) && rec.members.some(m => !has(r, m))).map(r => ({ id: r.id, people: uniq((r.people || []).concat(rec.members)) }));
+        await saveMany(t, rows);
+      }
+      toast('Saved'); closeSheet(); refresh();
     }); };
   });
 }
@@ -1559,7 +1628,7 @@ function docForm(id) {
 }
 function homeForm(pid) {
   openSheet('New home', `${datalists()}<form id="homeF">${field({ k: 'place', label: 'Home place', list: 'placesList', hint: placeHint })}${field({ k: 'from_date', label: 'Lived there from', type: 'date' })}<button class="btn" style="width:100%;margin-top:16px">Save</button></form>`,
-    body => body.querySelector('#homeF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); checkPlace(r.place); if (!r.place || !r.from_date) throw new Error('Add the place and the date.'); await save('homes', { id: newId(), person_id: pid, place: r.place, from_date: r.from_date }); closeSheet(); refresh(); }); });
+    body => body.querySelector('#homeF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); r.place = await placeFor(r.place); if (!r.place || !r.from_date) throw new Error('Add the place and the date.'); await save('homes', { id: newId(), person_id: pid, place: r.place, from_date: r.from_date }); closeSheet(); refresh(); }); });
 }
 
 // Google Earth import: folders become layers, pins get matched to places (≤50 km) and trips
@@ -1675,7 +1744,15 @@ const ACTIONS = {
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); }, dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
   newStay: a => stayForm({ trip: a }), editStay: a => stayForm({ id: a }), newStory: a => storyForm({ trip: a }), editStory: a => storyForm({ id: a }),
   storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), editPlace: a => placeForm({ id: a }), pinToPlace: a => pinToPlace(a),
-  newPerson: () => personForm(), editPerson: a => personForm(a), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus),
+  newPerson: () => personForm(), newGroup: () => personForm(null, 'group'), editPerson: a => personForm(a),
+  addMember: () => submit(async () => {
+    const inp = $('#newMemberName'), name = inp.value.trim(); if (!name) return;
+    let p = D().people.find(x => x.name.toLowerCase() === name.toLowerCase() && x.kind !== 'group');
+    if (!p) p = await save('people', { id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3), name, kind: 'person' });
+    const cb = $(`#memberPick input[value="${CSS.escape(p.id)}"]`);
+    if (cb) cb.checked = true; else $('#memberPick').insertAdjacentHTML('beforeend', `<label>${avatar(p, 24)}<input type="checkbox" name="members" value="${esc(p.id)}" checked>${esc(p.name)}</label>`);
+    inp.value = '';
+  }), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus),
   addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current || {}).id || null, people: [S.focus] }).then(refresh)),
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
@@ -1721,6 +1798,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.group) tickGroup(el);
   if (el.dataset.change === 'pack') submit(async () => {
     const ex = D().packing_checks.find(c => c.trip_id === el.dataset.trip && c.item_id === el.dataset.item);
     if (el.checked && !ex) await save('packing_checks', { id: newId(), trip_id: el.dataset.trip, item_id: el.dataset.item });
