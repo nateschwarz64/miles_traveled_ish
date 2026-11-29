@@ -739,10 +739,11 @@ function addressToPlace(a) {
 function placeForm({ id, prefill, after: then } = {}) {
   const p = id ? X().place[id] : Object.assign({}, prefill || {});
   const countries = D().countries.map(c => c.country).sort();
-  openSheet(id ? 'Edit place' : 'New place', `<form id="placeF">
+  openSheet(id ? 'Edit place' : 'New place', `${datalists()}<form id="placeF">
     <div class="two">${field({ k: 'city', label: 'City or town', value: p.city })}${field({ k: 'state', label: 'US state', value: p.state })}</div>
     ${field({ k: 'country', label: 'Country', type: 'select', options: [''].concat(countries), value: p.country })}
     ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82', hint: '<a href="#" id="useHere">Use where I am now</a>' })}
+    ${field({ k: 'parent', label: 'Inside a town? (optional)', value: p.parent, list: 'placesList', ph: 'For a spot like a church or a house: its town', hint: 'A spot keeps its own pin; its nights and stats count for the town.' })}
     ${id ? '' : field({ k: 'place', label: 'Name (optional)', value: p.place, ph: 'Leave blank for "City, State" or "City, Country"' })}
     <button class="btn" style="width:100%;margin-top:16px">Save place</button></form>`, body => {
     const f = body.querySelector('#placeF');
@@ -753,6 +754,7 @@ function placeForm({ id, prefill, after: then } = {}) {
     }); };
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
+      if (S.dbVersion >= 19) { if (rec.parent) { if (!X().place[rec.parent]) throw new Error(`"${rec.parent}" isn't one of your places.`); rec.kind = 'spot'; } else rec.kind = 'town'; } else delete rec.parent;
       if (!rec.country) throw new Error('Pick a country.');
       if (rec.latlong && !parseLL(rec.latlong)) throw new Error('The map spot should look like 38.83, -104.82');
       if (rec.country !== 'United States') rec.state = null;
@@ -947,6 +949,25 @@ function mountainsSheet() {
       <p class="tiny muted" style="margin:0 0 6px">Tap one you've climbed to log it, or ☆ to add it to your someday list.</p>
       ${[...ranges.keys()].map(r => `<details class="card" ${ranges.get(r).some(p => done.has(p.name)) ? 'open' : ''}><summary><b>${esc(r)}</b> <span class="muted small">${ranges.get(r).filter(p => done.has(p.name)).length}/${ranges.get(r).length}</span></summary><div class="list">${ranges.get(r).map(p => `<div class="item"><div class="grow tap" data-click="${first[p.name] ? 'editSummit' : 'newSummitPeak'}" data-arg="${esc(first[p.name] ? first[p.name].id : p.name)}"><div class="t">${done.has(p.name) ? '✅' : '⬜'} ${esc(p.name)}</div><div class="s">${fmt(p.ft)} ft${first[p.name] ? ' · ' + (niceDate(first[p.name].date) || 'climbed') : ''}</div></div>${!done.has(p.name) ? `<button class="icon" title="Want to climb" data-click="wantSummit" data-arg="${esc(p.name)}">${planned.has(p.name) ? '★' : '☆'}</button>` : ''}</div>`).join('')}</div></details>`).join('')}`;
   });
+}
+// Spots inside towns (a church, a friend's house) that still sit on their town's pin
+function spotsToPlace() { return D().places.filter(p => p.kind === 'spot' && p.parent && (!p.latlong || p.latlong === (X().place[p.parent] || {}).latlong)); }
+async function placeSpots() {
+  const list = spotsToPlace(); let moved = 0, n = 0;
+  for (const p of list) {
+    toast(`Looking up spots… ${++n} of ${list.length}`);
+    const town = X().ll[p.parent], name = p.place.split(',')[0];
+    try {
+      const vb = town ? `&viewbox=${town[1] - 1},${town[0] + 1},${town[1] + 1},${town[0] - 1}` : '';
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=en${vb}&q=${encodeURIComponent(name + ', ' + p.parent)}`);
+      let j = r.ok ? await r.json() : [];
+      if (!j.length) { const r2 = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=en${vb}&q=${encodeURIComponent(name)}`); j = r2.ok ? await r2.json() : []; }
+      // a hit more than 300 miles from the town is probably a different place with the same name
+      if (j.length && (!town || hav(town, [+j[0].lat, +j[0].lon]) < 300)) { await save('places', Object.assign({}, p, { latlong: `${(+j[0].lat).toFixed(5)}, ${(+j[0].lon).toFixed(5)}` })); moved++; }
+    } catch (e) { /* offline or busy: leave it */ }
+    await new Promise(res => setTimeout(res, 1100));   // the free map search asks for one lookup a second
+  }
+  toast(`Moved ${moved} of ${list.length} spots to where they are. The rest stay on their town's pin; you can move them in Fill in the gaps.`); refresh();
 }
 // find a mountain that isn't a 14er on the map (OpenStreetMap's free search), with its height when it has one
 async function lookupPeak(name) {
@@ -1709,6 +1730,7 @@ function missingInfo() {
   g.push({ title: 'Flights and drives with no miles', items: P.legs.filter(l => !num(l.miles)).map(l => ({ label: legName(l), sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
   g.push({ title: 'Flights and drives with no date', items: P.legs.filter(l => !isDate(l.date)).map(l => ({ label: legName(l), sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
   g.push({ title: 'Stays with estimated dates', items: P.stays.filter(s => s.confidence && s.confidence !== 'Exact').map(s => ({ label: s.place, sub: `${niceDate(s.arrive)} · ${(X().trip[s.trip_id] || {}).name || ''}`, click: 'editStay', arg: s.id })) });
+  g.push({ title: 'Spots still on their town\'s pin', items: spotsToPlace().map(p => ({ label: p.place, sub: 'in ' + p.parent, click: 'editPlace', arg: p.place })) });
   g.push({ title: 'Places with no map spot', items: D().places.filter(p => !parseLL(p.latlong)).map(p => ({ label: p.place, sub: '', click: 'editPlace', arg: p.place })) });
   g.push({ title: 'People with no photo', items: companions(S.focus).filter(c => !P0(c.id).photo && P0(c.id).kind !== 'group').map(c => ({ label: P0(c.id).name, sub: `${fmt(c.miles)} mi together`, click: 'person', arg: c.id })) });
   g.push({ title: 'Google Earth pins not matched to a place', items: D().pins.filter(p => !p.place).map(p => ({ label: p.name, sub: [p.folder, p.subfolder].filter(Boolean).join(' / '), click: 'pinToPlace', arg: p.id })) });
@@ -1735,6 +1757,7 @@ function moreSheet() {
       <button class="btn small" data-click="importKml">Add a Google Earth file</button>
       <div class="list" style="margin-top:8px">${D().layers.map(l => `<div class="item"><div class="grow">🌍 ${esc(l.name)} <span class="s">${(l.geojson.features || []).length} features</span></div><button class="btn small danger" data-click="deleteLayer" data-arg="${esc(l.id)}">Remove</button></div>`).join('')}</div>
       ${D().pins.length ? `<p class="small">${D().pins.length} pins · ${D().pins.filter(p => p.place).length} matched to places · ${D().pins.filter(p => p.trip_id).length} to trips</p>` : ''}</div>
+    ${spotsToPlace().length ? `<div class="section"><h3>Spots</h3></div><div class="card"><p class="small muted">${spotsToPlace().length} spots (like a church or a friend's house) are still sitting on their town's pin. This looks each one up on the map and moves it there; ones it can't find stay put.</p><button class="btn small" data-click="placeSpots">Put spots on the map</button></div>` : ''}
     <div class="section"><h3>Old app photos</h3></div>
     <div class="card"><p class="small muted">Pick the files from your old AppSheet folders (Trips_Images, Legs_Images…). Each one is matched to its trip or leg by file name.</p><button class="btn small ghost" data-click="importLegacy">Choose photos</button></div>
     <div class="section"><h3>Add to your lists</h3></div>
@@ -1908,6 +1931,7 @@ const ACTIONS = {
   mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
   wantSummit: a => summitForm({ prefill: { peak: a, status: 'Want to climb', date: null } }),
   planHike: () => tripForm(null, { trip_type: 'Hike', status: 'Planned' }), deleteSummit: a => confirmDel('summits', a, 'this summit'),
+  placeSpots: () => submit(placeSpots),
   deleteLeg: a => confirmDel('legs', a, 'this flight or drive'), deleteStay: a => confirmDel('stays', a, 'this stay'), deleteStory: a => confirmDel('stories', a, 'this story'),
   deletePhoto: a => { const p = D().photos.find(x => x.id === a); confirmDel('photos', a, 'this photo', () => db.removeFile(p.path)); },
   deleteDoc: a => confirmDel('documents', a, 'this document'), deletePerson: a => confirmDel('people', a, 'this person'), deleteHome: a => submit(async () => { await remove('homes', a); refresh(); }),
