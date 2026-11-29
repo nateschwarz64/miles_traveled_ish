@@ -3,7 +3,14 @@ import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween,
   cachedJson, arc, arcLines, splitDateline, wrapLng, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed } from './store.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
-import { initRoutes, groundPoints, watchLine, along } from './roads.js';
+import { initRoutes, groundPoints, watchLine, along, onProgress } from './roads.js';
+// while drives are still being matched to roads, say so on the map
+onProgress(({ left, saving }) => {
+  const wrap = $('#mapWrap'); if (!wrap) return;
+  let n = $('#roadNote'); if (!n) { n = document.createElement('div'); n.id = 'roadNote'; n.className = 'road-note'; wrap.appendChild(n); }
+  n.classList.toggle('hidden', !left);
+  n.textContent = `Putting drives on roads… ${fmt(left)} left${saving ? '' : ' (not saved yet: run update 11 in Supabase)'}`;
+});
 
 const UI = { page: 'home', tripYear: 'All', tripType: 'All', tripWho: 'mine', tripQuery: '', storyQuery: '', storyPerson: '', statsYear: 'All', raceMetric: 'miles' };
 const sheetStack = [];
