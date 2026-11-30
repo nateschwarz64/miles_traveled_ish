@@ -125,7 +125,13 @@ export function contentRange(id) {
   return ds.length ? [ds[0], ds[ds.length - 1]] : null;
 }
 async function syncTripDates(ids) {
-  const ups = uniq(ids).map(id => { const t = S.X.trip[id], r = contentRange(id); if (!t || !r || (t.start_date === r[0] && t.end_date === r[1])) return null; const c = Object.assign({}, t, { start_date: r[0], end_date: r[1] }); delete c.created_at; return c; }).filter(Boolean);
+  // the trip's own dates only ever widen to fit what's in it; a start or end you set by hand is never pulled in
+  const ups = uniq(ids).map(id => {
+    const t = S.X.trip[id], r = contentRange(id); if (!t || !r) return null;
+    const start = isDate(t.start_date) && t.start_date < r[0] ? t.start_date : r[0], end = isDate(t.end_date) && t.end_date > r[1] ? t.end_date : r[1];
+    if (t.start_date === start && t.end_date === end) return null;
+    const c = Object.assign({}, t, { start_date: start, end_date: end }); delete c.created_at; return c;
+  }).filter(Boolean);
   if (!ups.length) return;
   await db.upsertMany('trips', ups);
   ups.forEach(u => Object.assign(S.X.trip[u.id], u));
