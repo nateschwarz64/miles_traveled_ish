@@ -1,7 +1,7 @@
 // Miles Traveled — pages, forms and actions.
 import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween, hav, parseLL, groupBy, sum, uniq, pct, newId, sumBy, toast,
   cachedJson, arc, arcLines, splitDateline, wrapLng, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
-import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData } from './store.js';
+import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
@@ -43,6 +43,7 @@ async function boot() {
   // reload only when the sign-in state really flips (Supabase also fires SIGNED_IN on every load)
   db.onAuth(ev => { if ((ev === 'SIGNED_OUT' && S.email) || (ev === 'SIGNED_IN' && !S.email)) location.reload(); });
   if (!S.email) return loginPage();
+  try { S.side = localStorage.getItem('side'); } catch (e) {}
   try { await Promise.all([load(), initRoutes(db.routes)]); } catch (e) { $('#loading').innerHTML = `Could not load your data: ${esc(e.message)}<br><br><button class="btn" data-click="signOut">Sign out</button>`; return; }
   {
     if (db.kind === 'supabase' && !D().people.length) { $('#loading').innerHTML = `Signed in as ${esc(S.email)}, but this email isn't on the family list yet. Ask whoever set up the app to add you on the People page.<br><br><button class="btn" data-click="signOut">Sign out</button>`; return; }
@@ -95,8 +96,8 @@ function renderPage() {
 function after(root) { hydrateImages(root); fillStamps(root); root.querySelectorAll('.bar > i[data-w]').forEach(i => onVisible(i, () => i.style.width = i.dataset.w + '%')); }
 function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage(); }
 function renderWho() {
-  const fam = X().family;
-  $('#whoBar').innerHTML = fam.length > 1 ? fam.map(p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}<span class="who-n">${esc(String(p.name || '').split(' ')[0])}</span></button>`).join('') : '';
+  const fam = X().family, sw = X().twoSides ? `<select class="side-pick" data-change="side" title="Which side of the family">${[['1', X().sideNames[1]], ['2', X().sideNames[2]], ['all', 'Everyone']].map(([k, v]) => `<option value="${k}" ${S.side === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : '';
+  $('#whoBar').innerHTML = sw + (fam.length > 1 ? fam.map(p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}<span class="who-n">${esc(String(p.name || '').split(' ')[0])}</span></button>`).join('') : '');
   hydrateImages($('#whoBar'));
 }
 
@@ -307,7 +308,7 @@ function nerd(P) {
 // ------------------------------------------------------------------ TRIPS
 function renderTrips() {
   const el = $('#page-trips'), P = F();
-  const list0 = UI.tripWho === 'family' ? D().trips : P.allTrips;
+  const list0 = UI.tripWho === 'family' ? X().sideTrips : P.allTrips;
   const years = uniq(list0.map(yearOfTrip).filter(Boolean)).sort().reverse();
   // "Hikes" also catches trips with a hike leg or a summit, whatever their type
   const types = uniq(list0.map(t => t.trip_type).filter(x => x && x !== 'Hike').concat(list0.some(isHikeTrip) ? ['Hikes'] : []));
@@ -319,7 +320,7 @@ function renderTrips() {
   el.innerHTML = `<div class="row between"><h1>Trips</h1><button class="btn small" data-click="newTrip">+ New trip</button></div>
     <input type="search" id="tripSearch" placeholder="Search trips, places, countries, people" value="${esc(UI.tripQuery)}" style="margin:8px 0">
     ${mountainsCard()}
-    ${X().family.length > 1 ? `<div class="seg" style="margin-bottom:6px">${[['mine', esc(P0(S.focus).name)], ['family', 'Whole family']].map(([k, v]) => `<button class="${UI.tripWho === k ? 'on' : ''}" data-click="tripWho" data-arg="${k}">${v}</button>`).join('')}</div>` : ''}
+    ${X().family.length > 1 ? `<div class="seg" style="margin-bottom:6px">${[['mine', esc(P0(S.focus).name)], ['family', X().twoSides && S.side !== 'all' ? 'Whole ' + X().sideNames[S.side] : 'Whole family']].map(([k, v]) => `<button class="${UI.tripWho === k ? 'on' : ''}" data-click="tripWho" data-arg="${k}">${v}</button>`).join('')}</div>` : ''}
     <div class="seg" style="margin-bottom:6px">${['All'].concat(years).map(y => `<button class="${UI.tripYear === y ? 'on' : ''}" data-click="tripYear" data-arg="${y}">${y}</button>`).join('')}</div>
     ${types.length ? `<div class="seg" style="margin-bottom:10px">${['All'].concat(types).map(y => `<button class="${UI.tripType === y ? 'on' : ''}" data-click="tripType" data-arg="${esc(y)}">${esc(y === 'All' ? 'All types' : y)}</button>`).join('')}</div>` : ''}
     <div class="small muted mono" style="margin-bottom:8px">${list.length} trips · ${fmt(sum(list, t => tripMiles(t.id)))} miles</div>
@@ -669,7 +670,7 @@ async function placeFor(name) {
   if (mine) return mine.place;
   const parts = name.split(',').map(x => x.trim()).filter(Boolean), first = parts[0], qual = parts.slice(1).join(', ').toLowerCase();
   const search = async extra => { try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en${extra}`); return r.ok ? await r.json() : []; } catch (e) { return null; } };
-  const known = c => (D().countries.find(x => x.country.toLowerCase() === String(c || '').toLowerCase()) || {}).country;
+  const known = c => knownCountry(c);
   // a country's name on its own (Grenada, Caribbean): the country itself, not a town somewhere else with that name
   const asCountry = known(first) && !qual ? known(first) : null;
   if (asCountry) {
@@ -694,7 +695,9 @@ async function placeFor(name) {
   });
   if (!cands.length) throw new Error(`Couldn't find "${name}" in your countries. Try adding the state or country, like "Vail, Colorado", or use + New place.`);
   // what you typed after the comma narrows it down (", Spain" or ", Mississippi")
-  const narrowed = qual ? cands.filter(c => c.label.toLowerCase().includes(qual) || [c.country, c.state].some(x => String(x || '').toLowerCase() === qual)) : cands;
+  const qc = known(QUAL_ALIAS[qual] || qual), carib = /^(the )?caribbean|west indies$/.test(qual);
+  const narrowed = qual ? cands.filter(c => c.label.toLowerCase().includes(qual) || [c.country, c.state].some(x => String(x || '').toLowerCase() === qual)
+    || (qc && c.country === qc) || (carib && CARIBBEAN.includes(c.country))) : cands;
   const list = narrowed.length ? narrowed : cands;
   // nothing matched the words after the comma ("Caribbean"), but the name is a country: that's the one
   const ctry = !narrowed.length && known(first) ? cands.find(c => !c.city && c.country === known(first)) : null;
@@ -791,6 +794,13 @@ function readRow(r) { const o = {}; r.querySelectorAll('[data-k]').forEach(el =>
 const legRowHtml = () => `<div class="leg-row"><select data-k="mode"><option>Flight</option><option>Car</option><option>Train</option><option>Bus</option><option>Boat</option><option>Hike</option></select>
   <input type="date" data-k="date"><input data-k="from" list="airportsList" placeholder="From: airport code or place"><input data-k="to" list="airportsList" placeholder="To"><input type="number" data-k="miles" placeholder="Miles (auto)"><button type="button" class="btn small ghost" data-click="removeRow">Remove</button></div>`;
 const stayRowHtml = () => `<div class="leg-row"><input data-k="place" list="placesList" placeholder="Place" style="grid-column:1/-1"><input type="date" data-k="arrive" title="First night"><input type="date" data-k="leave" title="Morning you left"><input type="number" data-k="cost" placeholder="Cost ($)"><button type="button" class="btn small ghost" data-click="removeRow">Remove</button></div>`;
+// the airport list holds thousands of airports; an airport's town joins your places the first time you fly there
+async function airportPlace(code) {
+  const a = X().airport[code]; if (!a || !a.place || X().place[a.place]) return;
+  const parts = a.place.split(',').map(x => x.trim()), city = parts[0], rest = parts.slice(1).join(', ');
+  const country = knownCountry(rest) || (rest ? 'United States' : null);
+  await save('places', { place: a.place, city, state: country === 'United States' ? rest : null, country, latlong: a.latlong || null });
+}
 function endpoint(v, mode) {
   const code = String(v || '').toUpperCase(), a = X().airport[code];
   if (mode === 'Flight' && a) return { code, place: a.place, ll: parseLL(a.latlong) || X().ll[a.place] };
@@ -803,6 +813,7 @@ async function legFromRow(r, tripId, who) {
   if (!endpoint(o.to, o.mode)) o.to = await placeFor(o.to);
   const a = endpoint(o.from, o.mode), b = endpoint(o.to, o.mode);
   if (!a || !b) throw new Error(`${o.from} → ${o.to}: use an airport code from your list or one of your places.`);
+  for (const e of [a, b]) if (e.code) await airportPlace(e.code);
   const auto = Math.round(hav(a.ll, b.ll) * (o.mode === 'Flight' ? 1 : 1.25));
   return { id: newId(), trip_id: tripId, mode: o.mode, date: o.date || null, from_place: a.place, to_place: b.place, from_airport: a.code || null, to_airport: b.code || null,
     miles: o.miles ? Number(o.miles) : auto, people: who, date_confidence: o.date ? 'Exact' : null, ...(S.dbVersion >= 18 ? { miles_source: o.miles ? 'typed' : 'estimate' } : {}) };
@@ -848,6 +859,7 @@ function legForm({ id, trip, prefill, title } = {}) {
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
       if (S.dbVersion >= 18) rec.miles_source = typedMiles && rec.miles ? 'typed' : (l.miles_source === 'road' && num(rec.miles) === num(l.miles) ? 'road' : 'estimate');
+      for (const side of ['from', 'to']) { const c = String(rec[side + '_airport'] || '').toUpperCase(), a = X().airport[c]; if (rec.mode === 'Flight' && a && a.place === rec[side + '_place']) await airportPlace(c); }
       rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
       if (!rec.from_place || !rec.to_place) throw new Error('Pick where it started and ended.');
       if (!rec.miles) { const a = X().ll[rec.from_place], b = X().ll[rec.to_place]; if (a && b) rec.miles = Math.round(hav(a, b) * (rec.mode === 'Flight' ? 1 : 1.25)); }
@@ -889,9 +901,38 @@ async function reverseGeocode(lat, lon) {
   const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&accept-language=en&lat=${lat}&lon=${lon}`);
   const j = await r.json(); return addressToPlace(j.address || {});
 }
+// the map search names some countries differently from your countries list
+const COUNTRY_ALIAS = { 'United States of America': 'United States', 'USA': 'United States', 'South Korea': 'Korea, South', 'North Korea': 'Korea, North',
+  'Myanmar': 'Myanmar (Burma)', 'Burma': 'Myanmar (Burma)', 'Czech Republic': 'Czechia', 'United States Virgin Islands': 'Virgin Islands (U.S.)',
+  'U.S. Virgin Islands': 'Virgin Islands (U.S.)', 'US Virgin Islands': 'Virgin Islands (U.S.)', 'Bosnia and Herzegovina': 'Bosnia-Herzegovina',
+  'Cabo Verde': 'Cape Verde', 'Democratic Republic of the Congo': 'Congo, Democratic Republic of', 'Republic of the Congo': 'Congo, Republic of the',
+  'Congo-Brazzaville': 'Congo, Republic of the', 'Timor-Leste': 'East Timor', 'Hong Kong': 'China, Hong Kong', 'Macao': 'China, Macau', 'Macau': 'China, Macau',
+  'Kiribati': 'Kiribati (Gilbert)', 'Federated States of Micronesia': 'Micronesia, Federated States', 'Micronesia': 'Micronesia, Federated States',
+  'Saint Vincent and the Grenadines': 'St Vincent and Grenadines', 'Palestinian Territories': 'West Bank / Gaza', 'Palestine': 'West Bank / Gaza',
+  'Holy See': 'Vatican City', 'The Bahamas': 'Bahamas', 'The Gambia': 'Gambia', 'Curaçao': 'Curacao', 'Réunion': 'Reunion', 'Ivory Coast': "Côte d'Ivoire",
+  'Türkiye': 'Turkey', 'Sahrawi Arab Democratic Republic': 'Western Sahara', 'Wallis and Futuna': 'Wallis and Futuna Islands',
+  'Svalbard and Jan Mayen': 'Svalbard', 'Saint Helena, Ascension and Tristan da Cunha': 'Saint Helena', 'Brunei Darussalam': 'Brunei', 'Lao PDR': 'Laos',
+  'Swaziland': 'Eswatini', 'Macedonia': 'North Macedonia', 'Russian Federation': 'Russia', 'Viet Nam': 'Vietnam', 'UK': 'United Kingdom' };
+// what you might type after a comma for one of those
+const QUAL_ALIAS = { usvi: 'Virgin Islands (U.S.)', 'us virgin islands': 'Virgin Islands (U.S.)', 'virgin islands': 'Virgin Islands (U.S.)', bvi: 'British Virgin Islands',
+  usa: 'United States', us: 'United States', uk: 'United Kingdom', england: 'United Kingdom', scotland: 'United Kingdom', wales: 'United Kingdom' };
+const CARIBBEAN = ['Anguilla', 'Antigua and Barbuda', 'Aruba', 'Bahamas', 'Barbados', 'Bermuda', 'British Virgin Islands', 'Cayman Islands', 'Cuba', 'Curacao', 'Dominica',
+  'Dominican Republic', 'Grenada', 'Guadeloupe', 'Haiti', 'Jamaica', 'Martinique', 'Montserrat', 'Puerto Rico', 'Saint Kitts and Nevis', 'Saint Lucia', 'Sint Maarten',
+  'St Vincent and Grenadines', 'Trinidad and Tobago', 'Turks and Caicos Islands', 'Virgin Islands (U.S.)'];
+const normCountry = c => String(c || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/&/g, 'and').replace(/\bsaint\b/g, 'st').replace(/\bthe\b/g, '').replace(/[^a-z]/g, '');
+// one of your countries, however the name was written
+function knownCountry(c) {
+  if (!c) return undefined; c = String(c).trim();
+  const lc = (COUNTRY_ALIAS[c] || c).toLowerCase(), n = normCountry(COUNTRY_ALIAS[c] || c);
+  const hit = D().countries.find(x => x.country.toLowerCase() === lc) || D().countries.find(x => normCountry(x.country) === n);
+  return hit ? hit.country : undefined;
+}
 function addressToPlace(a) {
-  let country = a.country || ''; const alias = { 'United States of America': 'United States', 'South Korea': 'Korea, South', 'Myanmar': 'Myanmar (Burma)', 'Czech Republic': 'Czechia' };
-  country = alias[country] || country;
+  let country = a.country || '';
+  country = knownCountry(country) || COUNTRY_ALIAS[country] || country;
+  // Puerto Rico, the US Virgin Islands, Guam and the like sometimes come back as a "state" of the United States: they count as their own place
+  const terr = country === 'United States' && a.state && knownCountry(a.state);
+  if (terr && terr !== 'United States') country = terr;
   return { city: a.city || a.town || a.village || a.municipality || a.county || '', state: country === 'United States' ? (a.state || '') : '', country };
 }
 function placeForm({ id, prefill, after: then } = {}) {
@@ -1256,6 +1297,14 @@ function familyFrames(metric) {
     return { label: y, rows: fam.map((p, i) => ({ id: p.id, name: p.name, value: totals[p.id] || 0, face: avatar(p, 30), color: i < 7 ? SERIES[i] : OTHER })) };
   });
 }
+const sideLabel = p => p.side === 'both' ? 'Both sides' : X().sideNames[p.side === '2' ? '2' : '1'];
+// admins name the two sides; a side shows up once anyone is put on side 2 or both
+function sidesCard() {
+  if (S.dbVersion < 29) return '';
+  return `<div class="section"><h2>Family sides</h2></div><div class="card"><form id="sidesF" class="two">${field({ k: 's1', label: 'Side 1', value: X().sideNames[1] })}${field({ k: 's2', label: 'Side 2', value: X().sideNames[2] })}</form>
+    <div class="row" style="margin-top:8px"><button class="btn small" data-click="saveSides">Save names</button></div>
+    <p class="tiny muted" style="margin:8px 0 0">Put each person on a side with Edit. Each side sees its own family and trips at first, and anyone can switch to Everyone at the top. A trip shows on a side when anyone on that side went.</p></div>`;
+}
 function renderPeople() {
   const el = $('#page-people'), me = P0(S.focus), comps = companions(S.focus);
   const fam = X().family, people = comps.filter(c => P0(c.id).kind !== 'group'), groups = comps.filter(c => P0(c.id).kind === 'group'), allGroups = D().people.filter(p => p.kind === 'group').sort((a, b) => a.name.localeCompare(b.name));
@@ -1270,8 +1319,9 @@ function renderPeople() {
       `<div class="card"><b>👨‍👩‍👧 Family profiles</b><p class="small muted">Tap someone below and mark them as family. They get their own map, stats and Wrapped, a login with their email, and you can race each other on miles and countries.</p></div>`}
     <div class="section"><h2>Travel companions</h2><span class="kicker">${people.length}</span></div>
     <div class="people-grid">${people.map(c => `<div class="person" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 64)}<div class="n">${esc(P0(c.id).name)}</div><div class="s mono">${fmt(c.miles)} mi · ${c.trips} trip${c.trips === 1 ? '' : 's'}</div></div>`).join('') || '<div class="empty">Tag people on flights and drives to see them here.</div>'}</div>
-    ${(() => { const all = D().people.filter(p => p.kind !== 'group').sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
-      return `<div class="section"><h2>Everyone</h2><span class="kicker">${all.length}</span></div><div class="card list">${all.map(p => `<div class="item tap" data-click="person" data-arg="${esc(p.id)}">${avatar(p, 32)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : 'Travel companion'}${p.email ? ' · signs in as ' + esc(p.email) : ''}</div></div><button class="btn small ghost" data-click="editPerson" data-arg="${esc(p.id)}">Edit</button></div>`).join('')}</div>`; })()}
+    ${isAdmin() ? sidesCard() : ''}
+    ${(() => { const all = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
+      return `<div class="section"><h2>Everyone</h2><span class="kicker">${all.length}</span></div><div class="card list">${all.map(p => `<div class="item tap" data-click="person" data-arg="${esc(p.id)}">${avatar(p, 32)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : 'Travel companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''}${p.admin ? ' · admin' : ''}${p.email && isAdmin() ? ' · signs in as ' + esc(p.email) : ''}</div></div><button class="btn small ghost" data-click="editPerson" data-arg="${esc(p.id)}">Edit</button></div>`).join('')}</div>`; })()}
     ${allGroups.length ? `<div class="section"><h2>Groups</h2><button class="btn small ghost" data-click="newGroup">+ Group</button></div><div class="card list">${allGroups.map(g => { const c = groups.find(x => x.id === g.id) || { trips: 0, miles: 0 }, m = membersOf(g.id); return `<div class="item tap" data-click="person" data-arg="${esc(g.id)}">${avatar(g.id, 32)}<div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${m.length ? esc(m.map(x => P0(x).name).join(', ')) : 'Tap to add who\'s in it'}${c.trips ? ` · ${c.trips} trips` : ''}</div></div>${c.miles ? `<b class="mono">${fmt(c.miles)} mi</b>` : ''}</div>`; }).join('')}</div>` : ''}
     ${fam.filter(p => p.id !== S.focus).length ? '' : ''}`;
   race($('#race'), raceFrames(S.focus, UI.raceMetric), { unit: UI.raceMetric === 'miles' ? 'mi' : UI.raceMetric === 'trips' ? 'trips' : 'legs' });
@@ -1334,16 +1384,22 @@ function personForm(id, kind) {
       <div class="row" style="margin-top:6px" data-skip><input id="newMemberName" placeholder="Add someone new…"><button type="button" class="btn small ghost" data-click="addMember">Add</button></div>
       <p class="tiny muted" style="margin:6px 0 0">On any flight, drive or stay, tap the group to tick everyone in it at once. Each person still counts on their own.</p>
       ${tagged ? `<label class="check" data-skip style="margin-top:8px"><input type="checkbox" id="tagPast"> Also add these people to the ${tagged} trips already labeled ${esc(p.name)}</label>` : ''}</div>
-    <div data-show="family">${field({ k: 'email', label: 'Email they sign in with', type: 'email', value: p.email })}</div>
+    ${isAdmin() ? `<div data-show="family">${field({ k: 'email', label: 'Email they sign in with', type: 'email', value: p.email, hint: 'Adding an email lets them sign in and see the app.' })}
+      <label class="check" style="margin-top:8px"><input type="checkbox" name="admin" ${p.admin ? 'checked' : ''}> Admin: can invite people and choose their side</label></div>
+      <div data-show="person family">${field({ k: 'side', label: 'Side of the family', type: 'select', options: [['1', X().sideNames[1]], ['2', X().sideNames[2]], ['both', 'Both sides']], value: id ? (p.side || '1') : (S.side === 'all' ? sidesOf(S.me)[0] : S.side) })}</div>` : ''}
     <div data-show="person family">${field({ k: 'birthday', label: 'Birthday', type: 'date', value: p.birthday })}</div>
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: p.notes })}
-    <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id && id !== (S.me || {}).id ? `<button type="button" class="btn danger" data-click="deletePerson" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
+    <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id && id !== (S.me || {}).id && isAdmin() ? `<button type="button" class="btn danger" data-click="deletePerson" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#personF'), kindSel = f.querySelector('[name=kind]');
     const show = () => f.querySelectorAll('[data-show]').forEach(d => d.style.display = d.dataset.show.split(' ').includes(kindSel.value) ? '' : 'none');
     kindSel.addEventListener('change', show); show();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(e.target); if (!rec.name) throw new Error('Add a name.');
+      if (!isAdmin() && rec.kind === 'family' && p.kind !== 'family') throw new Error('Ask an admin to add family with a login.');
       if (rec.kind !== 'family') rec.email = rec.email || null;
+      if (isAdmin()) { rec.admin = rec.kind === 'family' && !!f.querySelector('[name=admin]:checked'); if (rec.kind === 'group') delete rec.side; }
+      else if (!id) rec.side = S.side === 'all' ? sidesOf(S.me)[0] : S.side;
+      if (S.dbVersion < 29) { delete rec.side; delete rec.admin; }
       if (rec.kind === 'group') { rec.members = [...f.querySelectorAll('#memberPick input:checked')].map(i => i.value); rec.birthday = null; }
       else if (p.kind === 'group') rec.members = [];
       rec.id = id || rec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3);
@@ -1986,7 +2042,7 @@ const familyPicked = new Set();
 function startFamilyPaths() {
   if (UI.page !== 'map') { go('map'); setTimeout(startFamilyPaths, 300); return; }
   stopReplay();
-  const people = D().people.filter(p => p.kind !== 'group').map(p => ({ p, P: person(p.id) })).filter(x => x.P.legs.length || x.P.stays.length)
+  const people = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).map(p => ({ p, P: person(p.id) })).filter(x => x.P.legs.length || x.P.stays.length)
     .sort((a, b) => (b.p.id === S.focus) - (a.p.id === S.focus) || b.P.legs.length - a.P.legs.length);
   if (people.length < 2) return toast('Tag people on flights, drives or stays to see their paths here.', true);
   if (!familyPicked.size) {
@@ -2211,6 +2267,7 @@ async function confirmDel(table, id, what, cleanup) {
   await submit(async () => { if (cleanup) await cleanup(); await remove(table, id); toast('Deleted'); closeSheet(); refresh(); });
 }
 const ACTIONS = {
+  saveSides: () => submit(async () => { const f = readForm($('#sidesF')); await save('app_settings', { key: 'side_names', value: JSON.stringify({ 1: f.s1 || 'Side 1', 2: f.s2 || 'Side 2' }) }); toast('Saved'); refresh(); }),
   go: a => { closeAll(); go(a); }, focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
   more: () => moreSheet(), addMenu: () => addMenu(), imHere: () => { closeAll(); imHere(); },
@@ -2282,6 +2339,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.group) tickGroup(el);
+  if (el.dataset.change === 'side') { S.side = el.value; try { localStorage.setItem('side', el.value); } catch (err) {} derive(); if (!X().onSide(S.focus)) S.focus = (S.me && X().onSide(S.me.id) ? S.me : X().family[0] || S.me).id; refresh(); }
   if (el.dataset.change === 'pack') submit(async () => {
     const ex = D().packing_checks.find(c => c.trip_id === el.dataset.trip && c.item_id === el.dataset.item);
     if (el.checked && !ex) await save('packing_checks', { id: newId(), trip_id: el.dataset.trip, item_id: el.dataset.item });
