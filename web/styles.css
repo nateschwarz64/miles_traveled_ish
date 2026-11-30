@@ -216,6 +216,7 @@ body.map-fs { overflow: hidden; }
 .grp-pill b + b { margin-left: -4px; }
 .grp-pill i { font-style: normal; font-size: 12px; margin-right: 2px; }
 .grp-pill em { font-style: normal; margin-left: 3px; }
+.grp-pill.whole { background: #fff4d6; box-shadow: 0 0 0 1.5px #eda100, 0 1px 4px rgba(0,0,0,.35); font-size: 11px; }
 .cross-star { color: #eda100; font-size: 18px; line-height: 18px; text-align: center; text-shadow: 0 0 3px #000, 0 0 6px rgba(0,0,0,.5); }
 .fly-canvas { position: absolute; inset: 0; }
 .fly-title { position: absolute; top: 0; left: 0; right: 0; padding: 16px 56px 28px 16px; z-index: 2; display: flex; flex-direction: column; gap: 2px; font-family: var(--mono);
