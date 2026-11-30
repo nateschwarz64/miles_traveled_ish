@@ -624,6 +624,16 @@ function readForm(root) {
 // tap faces to say who was there; type a new name to add someone
 const isGroup = id => P0(id).kind === 'group';
 const membersOf = id => (P0(id).members || []).filter(m => X().person[m]);
+// a group as it was on a day: members born after it (birthday later than the date) weren't part of it yet
+const bornBy = (id, d) => !isDate(d) || !isDate(P0(id).birthday) || P0(id).birthday <= d;
+const membersAt = (id, d) => membersOf(id).filter(m => bornBy(m, d));
+// who → groups that are all there on that day (biggest first) plus whoever is left over
+function whoGroups(who, d) {
+  const left = new Set(who), out = [];
+  D().people.filter(p => p.kind === 'group').map(p => ({ p, m: membersAt(p.id, d) })).filter(x => x.m.length >= 2).sort((a, b) => b.m.length - a.m.length)
+    .forEach(x => { if (x.m.every(m => left.has(m))) { out.push(x.p); x.m.forEach(m => left.delete(m)); } });
+  return { groups: out, rest: who.filter(id => left.has(id)) };
+}
 const pickChip = (id, on) => `<label>${avatar(id, 24)}<input type="checkbox" name="people" value="${esc(id)}" ${on ? 'checked' : ''}>${esc(P0(id).name)}</label>`;
 function peoplePicker(selected = []) {
   const ids = uniq(selected.concat(X().family.map(p => p.id)).concat(companions(S.focus).map(c => c.id))).filter(id => !isGroup(id)).slice(0, Math.max(16, selected.length));
@@ -646,7 +656,11 @@ async function addPickPerson() {
 function tickGroup(el) {
   const box = el.closest('form') || document;
   const otherOn = new Set([...box.querySelectorAll('[data-group]:checked')].filter(g => g !== el).flatMap(g => membersOf(g.value)));
-  membersOf(el.value).forEach(m => {
+  // the date on this form (trip start, flight or drive day, first night); anyone born after it gets left off
+  const d = ((box.querySelector && box.querySelector('[name=start_date],[name=date],[name=arrive]')) || {}).value;
+  const later = el.checked ? membersOf(el.value).filter(m => !bornBy(m, d)) : [];
+  if (later.length) toast(`Left off ${later.map(m => P0(m).name).join(', ')}: not born yet on ${niceDate(d)}.`);
+  membersOf(el.value).filter(m => !later.includes(m)).forEach(m => {
     let cb = box.querySelector(`#peoplePick input[value="${CSS.escape(m)}"]`);
     if (!cb && el.checked) { box.querySelector('#peoplePick').insertAdjacentHTML('beforeend', pickChip(m, true)); cb = box.querySelector(`#peoplePick input[value="${CSS.escape(m)}"]`); hydrateImages(box.querySelector('#peoplePick')); }
     if (cb && (el.checked || (!otherOn.has(m) && m !== S.focus))) cb.checked = el.checked; // unticking a group never unticks you
@@ -1409,8 +1423,8 @@ function personForm(id, kind) {
       catch (err) { if (/members/.test(err.message)) throw new Error('Run update 14 in Supabase first, then save the group again.'); throw err; }
       const past = f.querySelector('#tagPast');
       if (past && past.checked && rec.members.length) {
-        const trips = D().trips.filter(t => (t.groups || []).includes(rec.id) && rec.members.some(m => !tripWho(t.id).includes(m)));
-        if (trips.length) await saveMany('trips', trips.map(t => { const c = Object.assign({}, t, { people: uniq((t.people || []).concat(rec.members)) }); delete c.created_at; return c; }));
+        const was = t => rec.members.filter(m => bornBy(m, t.start_date)), trips = D().trips.filter(t => (t.groups || []).includes(rec.id) && was(t).some(m => !tripWho(t.id).includes(m)));
+        if (trips.length) await saveMany('trips', trips.map(t => { const c = Object.assign({}, t, { people: uniq((t.people || []).concat(was(t))) }); delete c.created_at; return c; }));
       }
       toast('Saved'); closeSheet(); refresh();
     }); };
@@ -2112,15 +2126,16 @@ function startFamilyPaths() {
     });
     runs.forEach(r => {
       const ll = X().ll[r.place]; if (!ll) return;
-      const names = r.ids.split(',').map(id => esc(P0(id).name)).join(' + ');
+      const ids = r.ids.split(','), wg = whoGroups(ids, r.from), names = wg.groups.map(p => '👥 ' + esc(p.name)).concat(wg.rest.map(id => esc(P0(id).name))).join(' + ');
       L.marker(ll, { icon: L.divIcon({ className: 'cross-star', html: '★', iconSize: [18, 18] }), zIndexOffset: 500 })
         .bindPopup(`<b>${names}</b><br>${r.together ? 'Traveled together: ' + r.together : esc(r.place)}<br>${r.from ? niceDate(r.from) : ''}${r.to && r.to !== r.from ? ' – ' + niceDate(r.to) : ''}${r.n ? ` · ${r.n} night${r.n === 1 ? '' : 's'}` : ''}`).addTo(g);
     });
     mapLayers.family = g;
     bar.innerHTML = `<div class="wwi-top"><div class="grow"><b>Family paths</b><div class="s">★ ${runs.length} time${runs.length === 1 ? '' : 's'} your paths crossed</div></div><button id="fpPlay" title="Replay these people together">▶ Replay</button><button id="fpStop">■</button></div>
-      <div class="fam-chips"><button class="fam-chip quick" data-fq="family" style="--c:var(--gold)">Whole family</button><button class="fam-chip quick" data-fq="none" style="--c:var(--muted)">Clear</button>${people.map(x => `<button class="fam-chip ${familyPicked.has(x.p.id) ? 'on' : ''}" data-fp="${esc(x.p.id)}" style="--c:${personColor(x.p)}">${esc(x.p.name)}</button>`).join('')}</div>`;
+      <div class="fam-chips"><button class="fam-chip quick" data-fq="family" style="--c:var(--gold)">Whole family</button><button class="fam-chip quick" data-fq="none" style="--c:var(--muted)">Clear</button>${D().people.filter(p => p.kind === 'group' && membersOf(p.id).length >= 2).map(p => `<button class="fam-chip quick" data-fg="${esc(p.id)}" style="--c:var(--gold)" title="${esc(membersOf(p.id).map(m => P0(m).name).join(', '))}">👥 ${esc(p.name)}</button>`).join('')}${people.map(x => `<button class="fam-chip ${familyPicked.has(x.p.id) ? 'on' : ''}" data-fp="${esc(x.p.id)}" style="--c:${personColor(x.p)}">${esc(x.p.name)}</button>`).join('')}</div>`;
     bar.querySelectorAll('[data-fp]').forEach(btn => btn.onclick = () => { const id = btn.dataset.fp; familyPicked.has(id) ? familyPicked.delete(id) : familyPicked.add(id); draw(); });
     bar.querySelectorAll('[data-fq]').forEach(btn => btn.onclick = () => { familyPicked.clear(); if (btn.dataset.fq === 'family') people.filter(x => x.p.kind === 'family').forEach(x => familyPicked.add(x.p.id)); draw(); });
+    bar.querySelectorAll('[data-fg]').forEach(btn => btn.onclick = () => { familyPicked.clear(); membersOf(btn.dataset.fg).forEach(m => familyPicked.add(m)); draw(); });
     $('#fpPlay').onclick = () => { const ids = people.filter(x => familyPicked.has(x.p.id)).map(x => x.p.id); if (!ids.length) return toast('Tick someone to replay.', true); startGroupReplay(ids); };
     $('#fpStop').onclick = () => { stopReplay(); drawMap(); };
     const b = g.getBounds(); if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [20, 20], paddingBottomRight: [20, bar.offsetHeight + 24] });
@@ -2146,7 +2161,10 @@ function startGroupReplay(ids) {
   const g = L.featureGroup().addTo(map), trails = L.featureGroup().addTo(g), marks = L.featureGroup().addTo(g);
   map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e)).pad(.1));
   const where = {}, col = id => personColor(P0(id)), first = id => esc(String(P0(id).name || '').split(' ')[0]);
-  const dotIcon = (who, emoji) => L.divIcon({ className: 'grp-mark', iconSize: null, html: `<span class="grp-pill">${emoji ? `<i>${emoji}</i>` : ''}${who.map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${who.length > 3 ? who.length + ' people' : who.map(first).join(' + ')}</em></span>` });
+  // name a bunch of people: a whole group shows as its name ("👥 Family + Jim"), otherwise first names
+  const label = (who, d) => { const { groups, rest } = whoGroups(who, d); if (!groups.length) return who.length > 3 ? who.length + ' people' : who.map(first).join(' + ');
+    return groups.map(p => '👥 ' + esc(p.name)).concat(rest.length > 2 ? [rest.length + ' more'] : rest.map(first)).join(' + '); };
+  const dotIcon = (who, emoji, d) => L.divIcon({ className: 'grp-mark', iconSize: null, html: `<span class="grp-pill${whoGroups(who, d).groups.length ? ' whole' : ''}">${emoji ? `<i>${emoji}</i>` : ''}${who.map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${label(who, d)}</em></span>` });
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
   bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="gpDate">—</b><div class="s" id="gpSub"></div></div><div class="wwi-stat"><b id="gpMiles">0</b><div class="s">miles</div></div>
     <button id="gpSpeed">1×</button><button id="gpBack" title="Back to family paths">↩</button><button id="gpStop">■</button></div>
@@ -2156,23 +2174,23 @@ function startGroupReplay(ids) {
   $('#gpStop').onclick = () => { stopReplay(); drawMap(); };
   $('#gpBack').onclick = () => startFamilyPaths();
   // everyone not moving right now, grouped by where they are
-  const drawStill = moving => {
+  const drawStill = (moving, d) => {
     marks.clearLayers(); const at = {};
     Object.entries(where).forEach(([id, w]) => { if (moving.has(id)) return; (at[w.key] = at[w.key] || { ll: w.ll, who: [] }).who.push(id); });
-    Object.values(at).forEach(a => L.marker(a.ll, { icon: dotIcon(a.who), zIndexOffset: 200 }).bindTooltip(a.who.map(id => esc(P0(id).name)).join(', ')).addTo(marks));
+    Object.values(at).forEach(a => L.marker(a.ll, { icon: dotIcon(a.who, null, d), zIndexOffset: 200 }).bindTooltip(a.who.map(id => esc(P0(id).name)).join(', ')).addTo(marks));
   };
   let i = 0, lastD = null;
   const nextStep = () => {
     if (st.stop) return;
-    if (i >= steps.length) { $('#gpSub').textContent = `Done! ${legs.length} flights and drives.`; drawStill(new Set()); return; }
+    if (i >= steps.length) { $('#gpSub').textContent = `Done! ${legs.length} flights and drives.`; drawStill(new Set(), lastD); return; }
     const step = steps[i++], gap = lastD ? daysBetween(lastD, step.d) : 0; lastD = step.d;
     const run = () => {
       if (st.stop) return;
       $('#gpDate').textContent = niceDate(step.d);
-      $('#gpSub').textContent = step.legs.map(x => `${x.who.map(first).join(' + ')}: ${legName(x.l)}`).join(' · ');
-      const moving = new Set(step.legs.flatMap(x => x.who)); drawStill(moving);
+      $('#gpSub').innerHTML = step.legs.map(x => `${label(x.who, step.d)}: ${esc(legName(x.l))}`).join(' · ');
+      const moving = new Set(step.legs.flatMap(x => x.who)); drawStill(moving, step.d);
       const anims = step.legs.map(x => { const [a, b] = x.e, pts = isFlight(x.l) ? arc(a, b, 40) : groundPoints(x.l, a, b);
-        return { x, walk: along(pts), line: L.polyline([pts[0]], { color: col(x.who[0]), weight: 2.5, opacity: .8 }).addTo(trails), m: L.marker(a, { icon: dotIcon(x.who, legEmoji(x.l)), zIndexOffset: 600 }).addTo(g) }; });
+        return { x, walk: along(pts), line: L.polyline([pts[0]], { color: col(x.who[0]), weight: 2.5, opacity: .8 }).addTo(trails), m: L.marker(a, { icon: dotIcon(x.who, legEmoji(x.l), step.d), zIndexOffset: 600 }).addTo(g) }; });
       const miles = Math.max(...step.legs.map(x => num(x.l.miles))), dur = Math.max(260, Math.min(1600, 260 + Math.sqrt(miles) * 12)) / st.speed, t0 = performance.now(), m0 = st.miles, add = sum(step.legs, x => num(x.l.miles));
       const tick = t => {
         if (st.stop) return;
