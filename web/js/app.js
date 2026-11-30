@@ -1363,8 +1363,7 @@ function personHtml(id) {
     ${(() => { const sm = D().summits.filter(x => has(x, id) && (isMe || has(x, S.focus)) && (x.status || 'Climbed') === 'Climbed'); return sm.length ? `<div class="section"><h3>${isMe ? 'Summits' : 'Summits together'} (${sm.length})</h3></div><div class="card list">${sm.map(summitRow).join('')}</div>` : ''; })()}
     ${trips.length ? `<div class="section"><h3>Trips together (${trips.length})</h3></div>${trips.map(tripCard).join('')}` : ''}
     ${p.kind === 'family' && id !== S.focus && sharedStays(id).length ? `<div class="card"><b>Fill in ${esc(p.name)}'s nights</b><p class="small muted">${sharedStays(id).length} of ${esc(P0(S.focus).name)}'s stays are on trips you took together but don't list ${esc(p.name)} yet.</p><button class="btn small" data-click="shareStays" data-arg="${esc(id)}">Add ${esc(p.name)} to those stays</button></div>` : ''}
-    ${p.kind === 'family' ? `<div class="section"><h3>Homes</h3><button class="btn small ghost" data-click="newHome" data-arg="${esc(id)}">+ Home</button></div>
-      <div class="card list">${D().homes.filter(h => h.person_id === id).sort((a, b) => a.from_date < b.from_date ? -1 : 1).map(h => `<div class="item"><div class="grow"><div class="t">${esc(h.place)}</div><div class="s">from ${niceDate(h.from_date)}</div></div><button class="icon" data-click="deleteHome" data-arg="${esc(h.id)}">✕</button></div>`).join('') || '<div class="empty">Add where they lived so nights at home count.</div>'}</div>` : ''}`;
+    ${p.kind !== 'group' ? homeLedger(id) : ''}`;
 }
 function sharedStays(id) {
   const trips = new Set(D().legs.filter(l => has(l, id) && l.trip_id).map(l => l.trip_id));
@@ -2205,6 +2204,7 @@ function missingInfo() {
   g.push({ title: 'Stays with estimated dates', items: P.stays.filter(s => s.confidence && s.confidence !== 'Exact').map(s => ({ label: s.place, sub: `${niceDate(s.arrive)} · ${(X().trip[s.trip_id] || {}).name || ''}`, click: 'editStay', arg: s.id })) });
   g.push({ title: 'Spots still on their town\'s pin', items: spotsToPlace().map(p => ({ label: p.place, sub: 'in ' + p.parent, click: 'editPlace', arg: p.place })) });
   g.push({ title: 'Places with no map spot', items: D().places.filter(p => !parseLL(p.latlong)).map(p => ({ label: p.place, sub: '', click: 'editPlace', arg: p.place })) });
+  g.push({ title: 'Family with an empty home ledger', items: X().family.filter(p => !homesOf(p.id).length).map(p => ({ label: p.name, sub: 'Add where they lived', click: 'person', arg: p.id })) });
   g.push({ title: 'People with no photo', items: companions(S.focus).filter(c => !P0(c.id).photo && P0(c.id).kind !== 'group').map(c => ({ label: P0(c.id).name, sub: `${fmt(c.miles)} mi together`, click: 'person', arg: c.id })) });
   return g.filter(x => x.items.length);
 }
@@ -2257,9 +2257,40 @@ function docForm(id) {
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn danger" data-click="deleteDoc" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`,
     body => body.querySelector('#docF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); r.id = id || newId(); r.person_id = d.person_id || S.focus; await save('documents', r); closeSheet(); refresh(); }); });
 }
-function homeForm(pid) {
-  openSheet('New home', `${datalists()}<form id="homeF">${field({ k: 'place', label: 'Home place', list: 'placesList', hint: placeHint })}${field({ k: 'from_date', label: 'Lived there from', type: 'date' })}<button class="btn" style="width:100%;margin-top:16px">Save</button></form>`,
-    body => body.querySelector('#homeF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); r.place = await placeFor(r.place); if (!r.place || !r.from_date) throw new Error('Add the place and the date.'); await save('homes', { id: newId(), person_id: pid, place: r.place, from_date: r.from_date }); closeSheet(); refresh(); }); });
+// Home ledger: where someone lived, each home running until the next one starts. Nights at home don't
+// count as travel, and trips start and end there.
+const homesOf = pid => D().homes.filter(h => h.person_id === pid).sort((a, b) => a.from_date < b.from_date ? -1 : 1);
+function homeLedger(pid) {
+  const hs = homesOf(pid), name = esc(P0(pid).name);
+  return `<div class="section"><h3>Home ledger</h3><div class="row" style="gap:6px"><button class="btn small ghost" data-click="copyHomes" data-arg="${esc(pid)}">Same as…</button><button class="btn small ghost" data-click="newHome" data-arg="${esc(pid)}">+ Home</button></div></div>
+    <div class="card list">${hs.map((h, i) => `<div class="item tap" data-click="editHome" data-arg="${esc(h.id)}"><div class="grow"><div class="t">${esc(h.place)}</div><div class="s">${niceDate(h.from_date)} – ${hs[i + 1] ? niceDate(addDays(hs[i + 1].from_date, -1)) : 'now'}</div></div>›</div>`).join('')
+      || `<div class="empty">Add where ${name} lived, so nights at home don't count as travel. Use "Same as…" to copy a parent's or partner's homes.</div>`}</div>`;
+}
+function homeForm(pid, hid) {
+  const h = hid ? D().homes.find(x => x.id === hid) : {}; pid = pid || h.person_id;
+  openSheet(hid ? 'Edit home' : 'New home', `${datalists()}<form id="homeF">${field({ k: 'place', label: 'Home place', value: h.place, list: 'placesList', hint: placeHint })}${field({ k: 'from_date', label: 'Lived there from', type: 'date', value: h.from_date, hint: 'It runs until the next home in the ledger starts.' })}
+    <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${hid ? `<button type="button" class="btn danger" data-click="deleteHome" data-arg="${esc(hid)}">Delete</button>` : ''}</div></form>`,
+    body => body.querySelector('#homeF').onsubmit = e => { e.preventDefault(); submit(async () => { const r = readForm(e.target); r.place = await placeFor(r.place); if (!r.place || !r.from_date) throw new Error('Add the place and the date.'); await save('homes', { id: hid || newId(), person_id: pid, place: r.place, from_date: r.from_date }); closeSheet(); refresh(); }); });
+}
+// copy someone else's homes (a kid living with their parents, a couple), between two dates
+function copyHomesForm(pid) {
+  const others = D().people.filter(p => p.id !== pid && p.kind !== 'group' && homesOf(p.id).length).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
+  if (!others.length) return toast('Nobody has homes to copy yet.', true);
+  openSheet(`Same homes as…`, `<form id="copyHomesF">${field({ k: 'from', label: `${P0(pid).name} lived with`, type: 'select', options: others.map(p => [p.id, `${p.name} (${homesOf(p.id).length} home${homesOf(p.id).length === 1 ? '' : 's'})`]) })}
+    <div class="two">${field({ k: 'start', label: 'From (optional)', type: 'date', hint: 'Like the day they were born' })}${field({ k: 'until', label: 'Until (optional)', type: 'date', hint: 'Like the day they moved out' })}</div>
+    <p class="tiny muted">Their homes in those dates are added to ${esc(P0(pid).name)}'s ledger. Homes ${esc(P0(pid).name)} already has stay.</p>
+    <button class="btn" style="width:100%;margin-top:12px">Copy homes</button></form>`, body => body.querySelector('#copyHomesF').onsubmit = e => { e.preventDefault(); submit(async () => {
+      const r = readForm(e.target), src = homesOf(r.from), mine = new Set(homesOf(pid).map(h => h.from_date)), rows = [];
+      src.forEach((h, i) => {
+        const end = src[i + 1] ? addDays(src[i + 1].from_date, -1) : '9999-12-31';
+        if (r.until && h.from_date > r.until) return; if (r.start && end < r.start) return;
+        const from = r.start && h.from_date < r.start ? r.start : h.from_date;
+        if (!mine.has(from)) rows.push({ id: newId(), person_id: pid, place: h.place, from_date: from });
+      });
+      if (r.until) { const after = homesOf(pid).find(h => h.from_date > r.until); if (!after) toast(`Add where ${P0(pid).name} moved after ${niceDate(r.until)} with + Home.`); }
+      if (!rows.length) throw new Error('No homes in those dates to copy.');
+      await saveMany('homes', rows); toast(`Copied ${rows.length} home${rows.length === 1 ? '' : 's'}`); closeSheet(); refresh();
+    }); });
 }
 
 // Google Earth import: its folders become map layers
@@ -2384,7 +2415,7 @@ const ACTIONS = {
     const cb = $(`#memberPick input[value="${CSS.escape(p.id)}"]`);
     if (cb) cb.checked = true; else $('#memberPick').insertAdjacentHTML('beforeend', `<label>${avatar(p, 24)}<input type="checkbox" name="members" value="${esc(p.id)}" checked>${esc(p.name)}</label>`);
     inp.value = '';
-  }), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus),
+  }), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus), editHome: a => homeForm(null, a), copyHomes: a => copyHomesForm(a),
   addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current || {}).id || null, people: [] }).then(refresh)),
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
@@ -2397,7 +2428,7 @@ const ACTIONS = {
   placeSpots: () => submit(placeSpots),
   deleteLeg: a => confirmDel('legs', a, 'this flight or drive'), deleteStay: a => confirmDel('stays', a, 'this stay'), deleteStory: a => confirmDel('stories', a, 'this story'),
   deletePhoto: a => { const p = D().photos.find(x => x.id === a); confirmDel('photos', a, 'this photo', () => db.removeFile(p.path)); },
-  deleteDoc: a => confirmDel('documents', a, 'this document'), deletePerson: a => confirmDel('people', a, 'this person'), deleteHome: a => submit(async () => { await remove('homes', a); refresh(); }),
+  deleteDoc: a => confirmDel('documents', a, 'this document'), deletePerson: a => confirmDel('people', a, 'this person'), deleteHome: a => submit(async () => { await remove('homes', a); closeSheet(); refresh(); }),
   deletePack: a => submit(async () => { await remove('packing', a); refresh(); }), deleteWish: a => submit(async () => { await remove('wishes', a); refresh(); }),
   deleteLayer: a => { if (confirm('Remove this Google Earth file and its pins?')) submit(async () => { await removeWhere('pins', 'layer_id', a); await remove('layers', a); refresh(); }); },
   importKml: () => pickFiles(false, files => importKml(files[0]), '.kml,.kmz'), importLegacy: () => pickFiles(true, importLegacy),
