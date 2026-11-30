@@ -143,7 +143,7 @@ export function legName(l) {
   if (!l) return '';
   if (l.name) return l.name;
   if (l.from_place && l.from_place === l.to_place) return `Around ${town(l.to_place)}`;
-  return l.mode === 'Flight' || l.mode === 'Train' || l.mode === 'Hike' ? `${town(l.from_place)} → ${town(l.to_place)}` : `To ${town(l.to_place)}`;
+  return l.mode === 'Flight' || l.mode === 'Train' || l.mode === 'Hike' || l.mode === 'Overland' ? `${town(l.from_place)} → ${town(l.to_place)}` : `To ${town(l.to_place)}`;
 }
 export async function removeWhere(table, col, val) {
   await db.removeWhere(table, col, val);
