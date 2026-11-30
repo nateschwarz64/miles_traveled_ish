@@ -1,5 +1,6 @@
 // The fun stuff: departure-board odometer, spinning globe, people race, animated line charts, postcard stamps.
 import { esc, fmt, fmt1, cachedJson, CDN, EARTH, onVisible } from './util.js';
+import { hydrateImages } from './store.js';
 
 // ------------------------------------------------------------------ split-flap odometer
 export function odometer(el, value, { digits } = {}) {
@@ -80,6 +81,7 @@ export function race(el, frames, { top = 8, unit = 'mi', ms = 1100, autoplay = t
         row.innerHTML = `<div class="rname">${esc(r.name)}</div>${r.face}<div class="rbar" style="background:${r.color}"></div><div class="rval"></div>`;
         row.style.transform = `translateY(${top * H}px)`; row.style.opacity = 0;
         box.appendChild(row); rows[r.id] = row; void row.offsetWidth;
+        hydrateImages(row); // faces join as people enter the race, after the page loaded its photos
       }
       row.style.opacity = 1; row.style.transform = `translateY(${rank * H}px)`;
       row.querySelector('.rbar').style.width = `calc((100% - 210px) * ${r.value / max})`;
