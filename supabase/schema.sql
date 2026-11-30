@@ -41,7 +41,7 @@ create table if not exists places (
 create table if not exists airports (
   code text primary key,
   name text,
-  place text references places(place) on update cascade,
+  place text,                                   -- its town; joins places the first time you fly there
   latlong text
 );
 
@@ -181,7 +181,7 @@ create table if not exists routes (
 
 -- Each data update records its number here, so the app can say which update to run next.
 create table if not exists app_settings (key text primary key, value text);
-insert into app_settings (key, value) values ('schema_version', '29') on conflict do nothing;
+insert into app_settings (key, value) values ('schema_version', '30') on conflict do nothing;
 
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.

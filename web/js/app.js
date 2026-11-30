@@ -794,6 +794,13 @@ function readRow(r) { const o = {}; r.querySelectorAll('[data-k]').forEach(el =>
 const legRowHtml = () => `<div class="leg-row"><select data-k="mode"><option>Flight</option><option>Car</option><option>Train</option><option>Bus</option><option>Boat</option><option>Hike</option></select>
   <input type="date" data-k="date"><input data-k="from" list="airportsList" placeholder="From: airport code or place"><input data-k="to" list="airportsList" placeholder="To"><input type="number" data-k="miles" placeholder="Miles (auto)"><button type="button" class="btn small ghost" data-click="removeRow">Remove</button></div>`;
 const stayRowHtml = () => `<div class="leg-row"><input data-k="place" list="placesList" placeholder="Place" style="grid-column:1/-1"><input type="date" data-k="arrive" title="First night"><input type="date" data-k="leave" title="Morning you left"><input type="number" data-k="cost" placeholder="Cost ($)"><button type="button" class="btn small ghost" data-click="removeRow">Remove</button></div>`;
+// the airport list holds thousands of airports; an airport's town joins your places the first time you fly there
+async function airportPlace(code) {
+  const a = X().airport[code]; if (!a || !a.place || X().place[a.place]) return;
+  const parts = a.place.split(',').map(x => x.trim()), city = parts[0], rest = parts.slice(1).join(', ');
+  const country = knownCountry(rest) || (rest ? 'United States' : null);
+  await save('places', { place: a.place, city, state: country === 'United States' ? rest : null, country, latlong: a.latlong || null });
+}
 function endpoint(v, mode) {
   const code = String(v || '').toUpperCase(), a = X().airport[code];
   if (mode === 'Flight' && a) return { code, place: a.place, ll: parseLL(a.latlong) || X().ll[a.place] };
@@ -806,6 +813,7 @@ async function legFromRow(r, tripId, who) {
   if (!endpoint(o.to, o.mode)) o.to = await placeFor(o.to);
   const a = endpoint(o.from, o.mode), b = endpoint(o.to, o.mode);
   if (!a || !b) throw new Error(`${o.from} → ${o.to}: use an airport code from your list or one of your places.`);
+  for (const e of [a, b]) if (e.code) await airportPlace(e.code);
   const auto = Math.round(hav(a.ll, b.ll) * (o.mode === 'Flight' ? 1 : 1.25));
   return { id: newId(), trip_id: tripId, mode: o.mode, date: o.date || null, from_place: a.place, to_place: b.place, from_airport: a.code || null, to_airport: b.code || null,
     miles: o.miles ? Number(o.miles) : auto, people: who, date_confidence: o.date ? 'Exact' : null, ...(S.dbVersion >= 18 ? { miles_source: o.miles ? 'typed' : 'estimate' } : {}) };
@@ -851,6 +859,7 @@ function legForm({ id, trip, prefill, title } = {}) {
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
       if (S.dbVersion >= 18) rec.miles_source = typedMiles && rec.miles ? 'typed' : (l.miles_source === 'road' && num(rec.miles) === num(l.miles) ? 'road' : 'estimate');
+      for (const side of ['from', 'to']) { const c = String(rec[side + '_airport'] || '').toUpperCase(), a = X().airport[c]; if (rec.mode === 'Flight' && a && a.place === rec[side + '_place']) await airportPlace(c); }
       rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
       if (!rec.from_place || !rec.to_place) throw new Error('Pick where it started and ended.');
       if (!rec.miles) { const a = X().ll[rec.from_place], b = X().ll[rec.to_place]; if (a && b) rec.miles = Math.round(hav(a, b) * (rec.mode === 'Flight' ? 1 : 1.25)); }
