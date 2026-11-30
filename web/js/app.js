@@ -666,9 +666,10 @@ function tripOptions(blank = true) {
 async function placeFor(name) {
   name = String(name || '').trim(); if (!name) return name;
   if (X().place[name]) return name;
-  const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || D().places.find(p => p.place.toLowerCase().startsWith(lc + ','));
-  if (mine) return mine.place;
   const parts = name.split(',').map(x => x.trim()).filter(Boolean), first = parts[0], qual = parts.slice(1).join(', ').toLowerCase();
+  // one of your places, typed in full, or just its town ("Vail" for "Vail, Colorado"), unless the name is a country on its own
+  const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || (!qual && knownCountry(first) ? null : D().places.find(p => p.place.toLowerCase().startsWith(lc + ',')));
+  if (mine) return mine.place;
   const search = async extra => { try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en${extra}`); return r.ok ? await r.json() : []; } catch (e) { return null; } };
   const known = c => knownCountry(c);
   // a country's name on its own (Grenada, Caribbean): the country itself, not a town somewhere else with that name
@@ -944,7 +945,9 @@ function placeForm({ id, prefill, after: then } = {}) {
     ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82', hint: '<a href="#" id="useHere">Use where I am now</a>' })}
     ${field({ k: 'parent', label: 'Inside a town? (optional)', value: p.parent, list: 'placesList', ph: 'For a spot like a church or a house: its town', hint: 'A spot keeps its own pin; its nights and stats count for the town.' })}
     ${id ? '' : field({ k: 'place', label: 'Name (optional)', value: p.place, ph: 'Leave blank for "City, State" or "City, Country"' })}
-    <button class="btn" style="width:100%;margin-top:16px">Save place</button></form>`, body => {
+    <button class="btn" style="width:100%;margin-top:16px">Save place</button></form>
+    ${id ? `<div class="card" style="margin-top:14px"><b>Wrong place?</b><p class="small muted" style="margin:4px 0 8px">${placeUses(id) ? `${placeUses(id)} thing${placeUses(id) === 1 ? '' : 's'} use this place. Type the right place and everything moves there, then this one is deleted.` : 'Nothing uses this place.'}</p>
+      ${placeUses(id) ? `<div class="row" style="gap:6px"><input id="mergeTo" list="placesList" placeholder="The right place, like Grenada" class="grow"><button type="button" class="btn small" data-click="mergePlace" data-arg="${esc(id)}">Move</button></div>` : `<button type="button" class="btn small danger" data-click="deletePlace" data-arg="${esc(id)}">Delete this place</button>`}</div>` : ''}`, body => {
     const f = body.querySelector('#placeF');
     body.querySelector('#useHere').onclick = e => { e.preventDefault(); submit(async () => {
       const pos = await locate(); f.latlong.value = `${pos[0].toFixed(5)}, ${pos[1].toFixed(5)}`;
@@ -1562,6 +1565,28 @@ function countryDetail(name) {
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
     <div class="section"><h3>Trips</h3></div>${trips.map(tripCard).join('') || '<div class="small muted">Passed through only</div>'}`);
 }
+// everything that points at a place, so it can be moved to another place before it's deleted
+const PLACE_REFS = [['legs', 'from_place'], ['legs', 'to_place'], ['stays', 'place'], ['trips', 'place'], ['stories', 'place'], ['photos', 'place'], ['homes', 'place'], ['pins', 'place'], ['places', 'parent'], ['airports', 'place']];
+const placeUses = name => PLACE_REFS.reduce((n, [t, c]) => n + (D()[t] || []).filter(r => r[c] === name).length, 0);
+function placesSheet() {
+  openSheet('Your places', () => {
+    const q = (UI.placeQuery || '').toLowerCase(), all = D().places.filter(p => !q || p.place.toLowerCase().includes(q) || String(p.country || '').toLowerCase().includes(q)).sort((a, b) => a.place.localeCompare(b.place));
+    return `<div class="row" style="gap:8px"><input id="placeQ" placeholder="Search places" value="${esc(UI.placeQuery || '')}" class="grow"><button class="btn small" data-click="newPlace">+ Place</button></div>
+    <p class="tiny muted">Tap a place to fix its name, country or map spot, move everything at it to another place, or delete it. Places nothing uses say so.</p>
+    <div class="card list">${all.slice(0, 300).map(p => { const n = placeUses(p.place); return `<div class="item tap" data-click="editPlace" data-arg="${esc(p.place)}"><div class="grow"><div class="t">${esc(p.place)}</div><div class="s">${esc([p.kind === 'spot' ? 'spot in ' + p.parent : '', p.country].filter(Boolean).join(' · '))}${n ? '' : ' · <b>not used</b>'}</div></div>›</div>`; }).join('') || '<div class="empty">No places match.</div>'}</div>
+    ${all.length > 300 ? `<p class="tiny muted">Showing 300 of ${all.length}. Search to narrow it down.</p>` : ''}`;
+  }, body => { const i = body.querySelector('#placeQ'); i.oninput = () => { UI.placeQuery = i.value; const pos = i.selectionStart; showSheet(); const j = $('#placeQ'); j.focus(); j.setSelectionRange(pos, pos); }; });
+}
+// move every flight, drive, night, story, photo and trip from one place to another, then drop the old one
+async function mergePlace(from, to) {
+  if (!X().place[to]) throw new Error(`"${to}" isn't one of your places.`);
+  if (from === to) throw new Error('Pick a different place.');
+  for (const [t, c] of PLACE_REFS) {
+    const rows = (D()[t] || []).filter(r => r[c] === from); if (!rows.length) continue;
+    await saveMany(t, rows.map(r => { const o = Object.assign({}, r, { [c]: to }); if (['legs', 'stays'].includes(t)) o.people = r.ownPeople || []; delete o.created_at; return o; }));
+  }
+  await remove('places', from);
+}
 function placeDetail(name) {
   const p = X().place[name] || { place: name }, P = F(), nights = P.nights.filter(n => n.place === name);
   const trips = uniq(nights.map(n => n.trip).filter(Boolean)).map(id => X().trip[id]).filter(Boolean);
@@ -2128,6 +2153,7 @@ function moreSheet() {
     <div class="card"><div class="row between"><div><b class="mono" style="font-size:20px">${used} of 90 days</b><div class="small muted">used in the 180 days up to today</div></div><span class="chip ${used >= 80 ? 'warn' : ''}">${90 - used} left</span></div>
       <div class="bar" style="margin:10px 0"><i style="width:${pct(used, 90)}%"></i></div><div class="small muted">Check a future trip:</div>
       <div class="two"><input type="date" id="schFrom"><input type="date" id="schTo"></div><select id="schCountry" style="margin-top:8px">${SCHENGEN.map(c => `<option>${c}</option>`).join('')}</select><div id="schOut" class="small" style="margin-top:8px"></div></div>
+    <div class="section"><h3>Places</h3><span class="kicker">${D().places.length}</span></div><div class="card row between"><span class="small muted">Fix, merge or delete your places.</span><button class="btn small" data-click="places">Manage places</button></div>
     <div class="section"><h3>Fill in the gaps</h3><span class="kicker">${miss.reduce((a, x) => a + x.items.length, 0)}</span></div>
     ${miss.map(x => `<details class="card"><summary><b>${esc(x.title)}</b> <span class="muted small">(${x.items.length})</span></summary><div class="list">${x.items.slice(0, 80).map(i => `<div class="item tap" data-click="${i.click}" data-arg="${esc(i.arg)}"><div class="grow"><div class="t">${esc(i.label)}</div><div class="s">${esc(i.sub)}</div></div>›</div>`).join('')}</div></details>`).join('') || '<div class="card empty">Nothing missing. Nice.</div>'}
     <div class="section"><h3>Packing lists</h3><button class="btn small ghost" data-click="newPackItem">+ Item</button></div>
@@ -2267,6 +2293,9 @@ async function confirmDel(table, id, what, cleanup) {
   await submit(async () => { if (cleanup) await cleanup(); await remove(table, id); toast('Deleted'); closeSheet(); refresh(); });
 }
 const ACTIONS = {
+  places: () => placesSheet(),
+  mergePlace: a => submit(async () => { const v = $('#mergeTo').value.trim(); if (!v) throw new Error('Type the right place.'); const to = await placeFor(v); if (!to) return; const n = placeUses(a); await mergePlace(a, to); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${to}`); closeSheet(); refresh(); }),
+  deletePlace: a => { if (placeUses(a)) return toast('Something still uses this place.', true); confirmDel('places', a, a); },
   saveSides: () => submit(async () => { const f = readForm($('#sidesF')); await save('app_settings', { key: 'side_names', value: JSON.stringify({ 1: f.s1 || 'Side 1', 2: f.s2 || 'Side 2' }) }); toast('Saved'); refresh(); }),
   go: a => { closeAll(); go(a); }, focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
