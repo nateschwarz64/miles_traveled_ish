@@ -1316,6 +1316,31 @@ function familyFrames(metric) {
 }
 const sideLabel = p => p.side === 'both' ? 'Both sides' : X().sideNames[p.side === '2' ? '2' : '1'];
 // admins name the two sides; a side shows up once anyone is put on side 2 or both
+// what's still missing to finish each person: family need a login email, birthday, home ledger and photo;
+// anyone in a group needs a birthday so a group added to an old trip leaves out people not born yet
+function profileGaps() {
+  const groupsOf = id => D().people.filter(g => g.kind === 'group' && (g.members || []).includes(id)).map(g => g.name);
+  const rows = D().people.filter(p => p.kind !== 'group').map(p => {
+    const fam = p.kind === 'family', gs = groupsOf(p.id), miss = [];
+    if (fam && !p.email) miss.push('email');
+    if ((fam || gs.length) && !isDate(p.birthday)) miss.push(gs.length && !fam ? 'birthday (in ' + gs.join(', ') + ')' : 'birthday');
+    else if (isDate(p.birthday) && p.birthday.slice(5) === '01-01') miss.push('check birthday (Jan 1 looks like a stand-in)');
+    if (fam && !homesOf(p.id).length) miss.push('home ledger');
+    if (fam && !p.photo) miss.push('photo');
+    return { p, miss };
+  }).filter(r => r.miss.length);
+  // a group whose members are all on the other side probably belongs on that side too
+  D().people.filter(g => g.kind === 'group' && (g.members || []).length).forEach(g => {
+    const sides = uniq((g.members || []).map(m => P0(m).side || '1').filter(s => s !== 'both'));
+    if (sides.length === 1 && sides[0] !== (g.side || '1') && g.side !== 'both') rows.push({ p: g, miss: ['side (its people are on ' + X().sideNames[sides[0]] + ')'] });
+  });
+  return rows.sort((a, b) => (b.p.kind === 'family') - (a.p.kind === 'family') || String(a.p.side || '1').localeCompare(String(b.p.side || '1')) || a.p.name.localeCompare(b.p.name));
+}
+function profileGapsCard() {
+  const rows = profileGaps();
+  return `<div class="section"><h2>Finish everyone's profile</h2><span class="kicker">${rows.length}</span></div>${rows.length ? `<details class="card"><summary><b>${rows.length} ${rows.length === 1 ? 'person needs' : 'people need'} something</b> <span class="muted small">(tap to see what)</span></summary><div class="list">${rows.map(({ p, miss }) => `<div class="item tap" data-click="editPerson" data-arg="${esc(p.id)}">${avatar(p, 28)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' : 'Companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''} · needs ${esc(miss.join(', '))}</div></div>›</div>`).join('')}</div>
+    <p class="tiny muted" style="margin:8px 0 0">Tap a name to fill it in. Add homes from the person's page (Home ledger). Birthdays matter for anyone in a group, so a group added to an old trip leaves out people who weren't born yet.</p></details>` : '<div class="card empty">Everyone is complete.</div>'}`;
+}
 function sidesCard() {
   if (S.dbVersion < 29) return '';
   return `<div class="section"><h2>Family sides</h2></div><div class="card"><form id="sidesF" class="two">${field({ k: 's1', label: 'Side 1', value: X().sideNames[1] })}${field({ k: 's2', label: 'Side 2', value: X().sideNames[2] })}</form>
@@ -1337,6 +1362,7 @@ function renderPeople() {
     <div class="section"><h2>Travel companions</h2><span class="kicker">${people.length}</span></div>
     <div class="people-grid">${people.map(c => `<div class="person" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 64)}<div class="n">${esc(P0(c.id).name)}</div><div class="s mono">${fmt(c.miles)} mi · ${c.trips} trip${c.trips === 1 ? '' : 's'}</div></div>`).join('') || '<div class="empty">Tag people on flights and drives to see them here.</div>'}</div>
     ${isAdmin() ? sidesCard() : ''}
+    ${isAdmin() ? profileGapsCard() : ''}
     ${(() => { const all = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
       return `<div class="section"><h2>Everyone</h2><span class="kicker">${all.length}</span></div><div class="card list">${all.map(p => `<div class="item tap" data-click="person" data-arg="${esc(p.id)}">${avatar(p, 32)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : 'Travel companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''}${p.admin ? ' · admin' : ''}${p.email && isAdmin() ? ' · signs in as ' + esc(p.email) : ''}</div></div><button class="btn small ghost" data-click="editPerson" data-arg="${esc(p.id)}">Edit</button></div>`).join('')}</div>`; })()}
     ${allGroups.length ? `<div class="section"><h2>Groups</h2><button class="btn small ghost" data-click="newGroup">+ Group</button></div><div class="card list">${allGroups.map(g => { const c = groups.find(x => x.id === g.id) || { trips: 0, miles: 0 }, m = membersOf(g.id); return `<div class="item tap" data-click="person" data-arg="${esc(g.id)}">${avatar(g.id, 32)}<div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${m.length ? esc(m.map(x => P0(x).name).join(', ')) : 'Tap to add who\'s in it'}${c.trips ? ` · ${c.trips} trips` : ''}</div></div>${c.miles ? `<b class="mono">${fmt(c.miles)} mi</b>` : ''}</div>`; }).join('')}</div>` : ''}
