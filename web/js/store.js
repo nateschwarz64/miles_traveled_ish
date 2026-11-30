@@ -215,6 +215,22 @@ export const groundCountries = l => isFlight(l) ? [] : [S.X.countryOf(l.from_pla
 // Put legs in travel order. Legs on the same day are chained: each one starts where the last one ended
 // (or, for the first leg of a day, where the previous day ended), so the drive to the airport plays before the flight.
 // A little loop around town (from = to) goes first while you're still in that place.
+// miles of jumping in a day's legs: from where you were to the first leg, then between each leg and the next
+function jumps(from, xs, stop = Infinity) {
+  let m = 0, at = from;
+  for (const x of xs) { if (at && x.e[0]) m += hav(at, x.e[0]); if (m >= stop) return m; if (x.e[1]) at = x.e[1]; }
+  return m;
+}
+function leastJumping(from, xs) {
+  let best = xs, bm = jumps(from, xs) - 1;
+  const walk = (done, left) => {
+    if (!left.length) { const m = jumps(from, done, bm); if (m < bm) { bm = m; best = done.slice(); } return; }
+    if (jumps(from, done, bm) >= bm) return;
+    left.forEach((x, i) => walk(done.concat([x]), left.slice(0, i).concat(left.slice(i + 1))));
+  };
+  walk([], xs);
+  return best;
+}
 export function orderLegs(legs) {
   const byId = (a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
   const dated = legs.filter(l => isDate(l.date)), undated = legs.filter(l => !isDate(l.date)).sort(byId);
@@ -229,6 +245,7 @@ export function orderLegs(legs) {
       const s = rem.find(x => x.e[0] && !rem.some(y => y !== x && y.e[1] && hav(y.e[1], x.e[0]) < 30 && !(y.e[0] && hav(y.e[0], y.e[1]) < 1)));
       cur = (s || rem[0]).e[0] || null;
     }
+    const start = cur, guess = [];
     while (rem.length) {
       let best = 0, bs = Infinity;
       rem.forEach((x, i) => {
@@ -236,8 +253,13 @@ export function orderLegs(legs) {
         const score = d0 < 30 ? (loop ? .5 : 1) + d0 / 10 : 5 + d0;
         if (score < bs) { bs = score; best = i; }
       });
-      const x = rem.splice(best, 1)[0]; out.push(x.l); if (x.e[1]) cur = x.e[1];
+      const x = rem.splice(best, 1)[0]; guess.push(x); if (x.e[1]) cur = x.e[1];
     }
+    // The guess goes one step at a time, so a drive to the airport that starts a few miles farther away than
+    // the airport itself ends up after the flight, and the map jumps back. When that leaves a jump, try every
+    // order of the day (days have only a handful of legs) and keep the one with the least jumping.
+    const best = guess.length > 1 && guess.length <= 7 && jumps(start, guess) > 5 ? leastJumping(start, guess) : guess;
+    cur = start; best.forEach(x => { out.push(x.l); if (x.e[1]) cur = x.e[1]; });
   });
   return out.concat(undated);
 }
