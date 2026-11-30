@@ -560,7 +560,7 @@ function nextStop(id, prefill = {}) {
   const { last } = tripStops(id), lastLeave = last.stay ? last.stay.leave : last.date;
   const from = prefill.from || last.place || homeOn(S.today), date = prefill.date || lastLeave || (X().trip[id] || {}).start_date || S.today;
   openSheet(prefill.title || 'Next stop', `${datalists()}<form id="stopF">
-    ${field({ k: 'to', label: 'Where to', value: prefill.to || '', list: 'placesList', hint: `From ${esc(from || '?')}. ${placeHint}` })}
+    ${field({ k: 'to', label: prefill.first ? 'First place you went' : 'Where to', value: prefill.to || '', list: 'placesList', hint: prefill.first ? `Leaving from ${esc(from || '?')}. You can add more stops after this one. ${placeHint}` : `From ${esc(from || '?')}. ${placeHint}` })}
     <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
     <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}</div>
     ${field({ k: 'pass', label: 'Overnight', type: 'check', text: "Didn't stay the night (passed through)", value: prefill.nights === 0 })}
@@ -730,7 +730,7 @@ function tripForm(id, prefill) {
   const orgs = uniq(D().trips.map(x => x.organization).filter(Boolean));
   openSheet(isNew ? 'New trip' : 'Edit trip', `${datalists()}<datalist id="orgList">${orgs.map(o => `<option value="${esc(o)}">`).join('')}</datalist>
     <form id="tripF">${field({ k: 'name', label: 'Trip name', value: t.name, ph: 'Spring break in Morocco' })}
-    ${field({ k: 'place', label: 'Main place', value: t.place, list: 'placesList', hint: placeHint })}
+    ${field({ k: 'place', label: 'Trip destination', value: t.place, list: 'placesList', hint: isNew ? `The main place this trip was to. It names the trip and sets its pin on the map. ${placeHint}` : placeHint })}
     <div class="two">${field({ k: 'start_date', label: 'Start', type: 'date', value: t.start_date })}${field({ k: 'end_date', label: 'End', type: 'date', value: t.end_date })}</div>
     ${!isNew && contentRange(id) ? '<p class="tiny muted" style="margin:3px 0 0">These follow the trip\'s flights, drives, nights and summits. Change them here and everything in the trip moves to fit.</p>' : ''}
     <div class="two">${field({ k: 'trip_type', label: 'Type', type: 'select', options: [''].concat(TRIP_TYPES), value: t.trip_type })}${field({ k: 'status', label: 'Status', type: 'select', options: ['Planned', 'Done'], value: t.status || 'Done' })}</div>
@@ -739,7 +739,7 @@ function tripForm(id, prefill) {
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: t.notes })}
     ${!isNew ? `${peoplePicker(tripPeople(id))}<p class="small muted" style="margin:4px 0 0">Everyone ticked here is on every flight, drive, night and summit of this trip, unless one of those says otherwise.</p>` : ''}
     ${isNew ? `${peoplePicker(t.people || [S.focus])}<p class="small muted" style="margin:4px 0 0">Only tick who actually went. A trip can be anyone's, it doesn't need ${esc(P0(S.focus).name)}.</p>
-      <p class="small muted">Next you'll add the places, one stop at a time.</p>` : ''}
+      <p class="small muted">Next you'll add how you got there. Your first stop starts out as the destination; change it if you went somewhere else first.</p>` : ''}
     <button class="btn" style="width:100%;margin-top:16px">${isNew ? 'Save trip' : 'Save changes'}</button></form>`, body => {
     body.querySelector('#tripF').onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(e.target), who = rec.people || [S.focus];
@@ -757,7 +757,7 @@ function tripForm(id, prefill) {
         const stays = rows.map(s => { if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: [], confidence: 'Exact' }; overlapCheck(Object.assign({}, st, { people: rec.people })); return st; });
         legs.forEach(l => l.people = []);
         await save('trips', rec); if (legs.length) await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
-        toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id); nextStop(rec.id, { from: homeOn(rec.start_date || S.today), date: rec.start_date || null });
+        toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id); nextStop(rec.id, { from: homeOn(rec.start_date || S.today), date: rec.start_date || null, to: rec.place || '', first: true, title: 'First stop' });
       } else {
         const before = new Set(tripPeople(id).filter(p => !isGroup(p))), now = new Set(rec.people), add = [...now].filter(p => !before.has(p)), drop = [...before].filter(p => !now.has(p));
         rec.id = id; await save('trips', rec);
