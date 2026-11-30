@@ -286,3 +286,7 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .day-photos { display: flex; gap: 6px; overflow-x: auto; margin: 6px 0; }
 .day-photos span { flex: 0 0 64px; cursor: pointer; }
 .day-photos img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; display: block; background: var(--line); }
+.fly-elev { position: absolute; left: 16px; bottom: 28px; z-index: 2; background: rgba(13,16,24,.8); border: 1px solid rgba(255,255,255,.15); border-radius: 10px; padding: 6px 8px 4px; color: #f3d36b; font: 12px var(--mono); display: flex; flex-direction: column; gap: 2px; }
+.fly-elev.hidden { display: none; }
+.fly-attr { position: absolute; right: 8px; bottom: 4px; z-index: 2; font: 10px system-ui, sans-serif; color: rgba(255,255,255,.75); text-shadow: 0 1px 2px #000; }
+@media (max-width: 640px) { .fly-elev { bottom: auto; top: 86px; } }
