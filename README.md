@@ -34,9 +34,9 @@ window.TRAVEL_CONFIG = {
 The anon key is safe to put on a public site. The database only answers emails that are listed in the people table.
 
 ### 3. Put it online
-The easiest route is [app.netlify.com/drop](https://app.netlify.com/drop): drag the whole `web` folder onto the page, and you get a link like `https://something.netlify.app`. You can rename it in Netlify's site settings.
+The app is hosted on **GitHub Pages** at https://nateschwarz64.github.io/miles_traveled_ish/. The workflow in `.github/workflows/pages.yml` publishes the `web` folder every time `main` changes, with no build step. To set it up once: in the repo go to **Settings → Pages** and set **Source** to **GitHub Actions**.
 
-Vercel or GitHub Pages work just as well. Upload the `web` folder, and there's no build command.
+Any static host works too (Netlify, Vercel): point it at the `web` folder, with no build command. All paths in the app are relative, so it runs from a subfolder like `/miles_traveled_ish/`.
 
 ### 4. Allow sign-in from that link
 In Supabase, go to **Authentication → URL Configuration**. Set **Site URL** to your new link, and add it under **Redirect URLs** too.
