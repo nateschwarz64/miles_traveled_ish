@@ -5,8 +5,8 @@ export const TABLES = ['people','homes','countries','places','airports','trips',
 // tables added by later SQL updates: the app still loads before they exist, and says which update to run
 export const OPTIONAL = { summits: 15, app_settings: 16 };
 // the newest SQL update this version of the app needs (each update file records its number in app_settings)
-export const NEEDS_UPDATE = 28;
-export const KEY = { places: 'place', airports: 'code', countries: 'country' };
+export const NEEDS_UPDATE = 29;
+export const KEY = { places: 'place', airports: 'code', countries: 'country', app_settings: 'key' };
 const keyOf = t => KEY[t] || 'id';
 
 // ------------------------------------------------------------------ adapters
@@ -75,7 +75,7 @@ const cfg = window.TRAVEL_CONFIG || {};
 export const db = window.TRAVEL_LOCAL ? localAdapter(window.TRAVEL_LOCAL) : cfg.supabaseUrl ? supabaseAdapter(cfg) : null;
 
 // ------------------------------------------------------------------ state
-export const S = { D: null, X: null, me: null, focus: null, today: todayLocal() };
+export const S = { D: null, X: null, me: null, focus: null, side: null, today: todayLocal() };
 
 export async function load() {
   S.D = await db.loadAll();
@@ -172,14 +172,31 @@ export function derive() {
   X.summitsByTrip = groupBy(D.summits || [], s => s.trip_id || '');
   X.countryOf = p => (X.place[p] || {}).country || '';
   X.stateOf = p => (X.place[p] || {}).state || '';
-  X.family = D.people.filter(p => p.kind === 'family');
+  X.allFamily = D.people.filter(p => p.kind === 'family');
   S.X = X;
   ['legs', 'stays', 'summits'].forEach(t => (D[t] || []).forEach(bindPeople));
   S.cache = {};
   const email = S.email && S.email.toLowerCase();
-  S.me = D.people.find(p => p.email && p.email.toLowerCase() === email) || X.family[0] || D.people[0] || null;
+  S.me = D.people.find(p => p.email && p.email.toLowerCase() === email) || X.allFamily[0] || D.people[0] || null;
+  // two sides of the family: each person is on side 1, side 2, or both. You see your own side by default,
+  // and anyone can switch to everyone. It only filters what's shown; nothing is locked away.
+  X.sideNames = Object.assign({ 1: 'Schwarz side', 2: 'Other side' }, sideNamesSaved(D));
+  X.twoSides = D.people.some(p => p.side === '2' || p.side === 'both');
+  const mine = sidesOf(S.me);
+  if (!X.twoSides) S.side = 'all';
+  else if (!S.side || (S.side !== 'all' && !['1', '2'].includes(S.side))) S.side = mine.length > 1 ? 'all' : mine[0];
+  X.onSide = pid => S.side === 'all' || sidesOf(X.person[pid]).includes(S.side);
+  X.sideTrips = S.side === 'all' ? D.trips : D.trips.filter(t => { const w = tripWho(t.id); return !w.length || w.some(X.onSide); });
+  const seen = new Set(X.sideTrips.flatMap(t => tripWho(t.id)));
+  X.seen = pid => X.onSide(pid) || seen.has(pid);
+  X.family = X.allFamily.filter(p => X.onSide(p.id));
+  if (!X.family.length) X.family = X.allFamily;
   if (!S.focus || !X.person[S.focus]) S.focus = S.me ? S.me.id : null;
 }
+export const sidesOf = p => !p ? ['1'] : p.side === 'both' ? ['1', '2'] : [p.side === '2' ? '2' : '1'];
+function sideNamesSaved(D) { try { return JSON.parse(((D.app_settings || []).find(r => r.key === 'side_names') || {}).value || '{}'); } catch (e) { return {}; } }
+// admins invite people and choose who's on which side. Until someone is marked admin, everyone is one.
+export const isAdmin = () => !S.D.people.some(p => p.admin) || !!(S.me && S.me.admin);
 
 export const legEnds = l => {
   const X = S.X;

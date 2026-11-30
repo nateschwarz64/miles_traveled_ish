@@ -12,6 +12,8 @@ create table if not exists people (
   birthday date,
   notes text,
   members text[] default '{}',                  -- for a group: people.id of everyone in it
+  side text default '1',                        -- side of the family: '1', '2' or 'both'
+  admin boolean default false,                  -- admins invite people and choose their side
   created_at timestamptz default now()
 );
 
@@ -179,7 +181,7 @@ create table if not exists routes (
 
 -- Each data update records its number here, so the app can say which update to run next.
 create table if not exists app_settings (key text primary key, value text);
-insert into app_settings (key, value) values ('schema_version', '28') on conflict do nothing;
+insert into app_settings (key, value) values ('schema_version', '29') on conflict do nothing;
 
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.
