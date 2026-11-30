@@ -667,19 +667,52 @@ async function placeFor(name) {
   if (X().place[name]) return name;
   const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || D().places.find(p => p.place.toLowerCase().startsWith(lc + ','));
   if (mine) return mine.place;
-  const search = async extra => { try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&accept-language=en${extra}&q=${encodeURIComponent(name)}`); return r.ok ? await r.json() : []; } catch (e) { return null; } };
-  let j = await search('&featureType=settlement'); if (j && !j.length) j = await search('');
-  if (j === null) throw new Error(`Couldn't look up "${name}" (are you offline?). Try again, or add it with + New place.`);
-  if (!j.length) throw new Error(`Couldn't find "${name}" on the map. Try adding the state or country, like "Vail, Colorado".`);
-  const hit = j[0], g = addressToPlace(hit.address || {}), town = ['city', 'town', 'village', 'hamlet', 'suburb', 'municipality'].includes(hit.addresstype);
-  const city = town ? (g.city || hit.name) : (hit.name || g.city || name.split(',')[0].trim());
-  const country = (D().countries.find(c => c.country.toLowerCase() === g.country.toLowerCase()) || {}).country;
-  if (!country) throw new Error(`Found ${hit.display_name}, but "${g.country}" isn't in your countries. Add it with + New place.`);
-  const state = country === 'United States' ? g.state : null, place = [city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ');
-  if (X().place[place]) return place;
-  await save('places', { place, city, state, country, latlong: `${(+hit.lat).toFixed(5)}, ${(+hit.lon).toFixed(5)}` });
-  toast(`Added ${place} to your places`);
-  return place;
+  const parts = name.split(',').map(x => x.trim()).filter(Boolean), first = parts[0], qual = parts.slice(1).join(', ').toLowerCase();
+  const search = async extra => { try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en${extra}`); return r.ok ? await r.json() : []; } catch (e) { return null; } };
+  const known = c => (D().countries.find(x => x.country.toLowerCase() === String(c || '').toLowerCase()) || {}).country;
+  // a country's name on its own (Grenada, Caribbean): the country itself, not a town somewhere else with that name
+  const asCountry = known(first) && !qual ? known(first) : null;
+  if (asCountry) {
+    if (X().place[asCountry]) return asCountry;
+    const j = await search(`&featureType=country&q=${encodeURIComponent(first)}`);
+    if (j === null) throw new Error(`Couldn't look up "${name}" (are you offline?). Try again, or add it with + New place.`);
+    const hit = (j || []).find(h => known(addressToPlace(h.address || {}).country) === asCountry);
+    if (hit) { await save('places', { place: asCountry, city: null, state: null, country: asCountry, latlong: `${(+hit.lat).toFixed(5)}, ${(+hit.lon).toFixed(5)}` }); toast(`Added ${asCountry} to your places`); return asCountry; }
+  }
+  const [a1, a2] = await Promise.all([search(`&featureType=settlement&q=${encodeURIComponent(name)}`), search(`&q=${encodeURIComponent(name)}`)]);
+  if (a1 === null && a2 === null) throw new Error(`Couldn't look up "${name}" (are you offline?). Try again, or add it with + New place.`);
+  // every match that's a place in one of your countries, named the way your places are (Town, State / Town, Country)
+  const seen = new Set(), cands = [];
+  (a1 || []).concat(a2 || []).forEach(hit => {
+    const g = addressToPlace(hit.address || {}), country = known(g.country); if (!country) return;
+    const town = ['city', 'town', 'village', 'hamlet', 'suburb', 'municipality'].includes(hit.addresstype);
+    const city = hit.addresstype === 'country' ? null : town ? (g.city || hit.name) : (hit.name || g.city || first);
+    const state = country === 'United States' ? g.state : null;
+    const place = city ? [city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ') : country;
+    if (seen.has(place)) return; seen.add(place);
+    cands.push({ hit, place, city, state, country, label: hit.display_name });
+  });
+  if (!cands.length) throw new Error(`Couldn't find "${name}" in your countries. Try adding the state or country, like "Vail, Colorado", or use + New place.`);
+  // what you typed after the comma narrows it down (", Spain" or ", Mississippi")
+  const narrowed = qual ? cands.filter(c => c.label.toLowerCase().includes(qual) || [c.country, c.state].some(x => String(x || '').toLowerCase() === qual)) : cands;
+  const list = narrowed.length ? narrowed : cands;
+  // nothing matched the words after the comma ("Caribbean"), but the name is a country: that's the one
+  const ctry = !narrowed.length && known(first) ? cands.find(c => !c.city && c.country === known(first)) : null;
+  const pick = ctry || (list.length === 1 ? list[0] : await pickPlace(name, list.slice(0, 6)));
+  if (!pick) throw new Error(`Pick which "${first}" you meant, or add it with + New place.`);
+  if (X().place[pick.place]) return pick.place;
+  await save('places', { place: pick.place, city: pick.city, state: pick.state, country: pick.country, latlong: `${(+pick.hit.lat).toFixed(5)}, ${(+pick.hit.lon).toFixed(5)}` });
+  toast(`Added ${pick.place} to your places`);
+  return pick.place;
+}
+// more than one place has that name: ask which, over whatever form is open
+function pickPlace(name, list) {
+  return new Promise(res => {
+    const box = document.createElement('div'); box.className = 'pick-place';
+    box.innerHTML = `<div class="card"><b>Which ${esc(name.split(',')[0])}?</b><div class="list" style="margin-top:8px">${list.map((c, i) => `<div class="item tap" data-i="${i}"><div class="grow"><div class="t">${esc(c.place)}</div><div class="s">${esc(c.label)}</div></div>›</div>`).join('')}</div><button class="btn small ghost" data-i="-1" style="margin-top:8px">None of these</button></div>`;
+    box.onclick = e => { const t = e.target.closest('[data-i]'); if (!t && e.target !== box) return; box.remove(); res(t ? list[+t.dataset.i] || null : null); };
+    document.body.appendChild(box);
+  });
 }
 const placeHint = 'Type any town. New ones are found and added for you. <a href="#" data-click="newPlace">+ New place</a>';
 async function submit(fn) { try { await fn(); } catch (err) { toast(err.message, true); } }
