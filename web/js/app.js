@@ -330,7 +330,7 @@ function renderTrips() {
 }
 
 // how a leg looks on a map: flights blue dashes, drives orange, hikes a green dotted trail
-const legStyle = (l, o = {}) => Object.assign({ color: isFlight(l) ? '#2a78d6' : l.mode === 'Hike' ? '#2f8f4e' : '#eb6834', dashArray: isFlight(l) ? '5 5' : l.mode === 'Hike' ? '2 6' : null }, o, l.mode === 'Hike' ? { weight: (o.weight || 2.5) + .6, lineCap: 'round' } : {});
+const legStyle = (l, o = {}) => Object.assign({ color: isFlight(l) ? '#2a78d6' : l.mode === 'Hike' ? '#2f8f4e' : '#eb6834', dashArray: isFlight(l) ? '5 5' : l.mode === 'Hike' ? '2 6' : l.mode === 'Overland' ? '1 7' : null }, o, l.mode === 'Hike' ? { weight: (o.weight || 2.5) + .6, lineCap: 'round' } : {});
 // a leg's line: flights arc, drives follow the road once their route is in (straight until then)
 const legLine = (l, a, b, style) => isFlight(l) ? L.polyline(arcLines(a, b), style) : watchLine(l, a, b, L.polyline(splitDateline(groundPoints(l, a, b)), style));
 function tripDetail(id) {
@@ -352,7 +352,7 @@ function tripDetail(id) {
 // Tap a night to change where you slept (it splits and merges the stays for you); tap + Travel to add a drive or flight on that day.
 // the little vehicle that moves along a leg in replays
 const legEmoji = l => isFlight(l) ? '✈️' : ({ Car: '🚗', Train: '🚆', Boat: '⛴️', Bus: '🚌', Hike: '🥾' })[l.mode] || '🚗';
-const legIcon = l => l.mode === 'Flight' ? '✈︎' : l.mode === 'Train' ? '🚆' : l.mode === 'Boat' ? '⛴' : l.mode === 'Hike' ? '🥾' : l.mode === 'Bus' ? '🚌' : '🚗';
+const legIcon = l => l.mode === 'Flight' ? '✈︎' : l.mode === 'Train' ? '🚆' : l.mode === 'Boat' ? '⛴' : l.mode === 'Hike' ? '🥾' : l.mode === 'Bus' ? '🚌' : l.mode === 'Overland' ? '🧭' : '🚗';
 function tripRange(id) {
   const t = X().trip[id] || {}, legs = X().legsByTrip.get(id) || [], stays = X().staysByTrip.get(id) || [];
   const ds = [t.start_date, t.end_date].concat(legs.map(l => l.date), stays.flatMap(s => [s.arrive, s.leave])).filter(isDate).sort();
@@ -561,7 +561,7 @@ function nextStop(id, prefill = {}) {
   const from = prefill.from || last.place || homeOn(S.today), date = prefill.date || lastLeave || (X().trip[id] || {}).start_date || S.today;
   openSheet(prefill.title || 'Next stop', `${datalists()}<form id="stopF">
     ${field({ k: 'to', label: prefill.first ? 'First place you went' : 'Where to', value: prefill.to || '', list: 'placesList', hint: prefill.first ? `Leaving from ${esc(from || '?')}. You can add more stops after this one. ${placeHint}` : `From ${esc(from || '?')}. ${placeHint}` })}
-    <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
+    <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike', 'Overland'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
     <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}</div>
     ${field({ k: 'pass', label: 'Overnight', type: 'check', text: "Didn't stay the night (passed through)", value: prefill.nights === 0 })}
     <p class="tiny muted">You'll stay there every night until the next day you travel somewhere else. Coming home adds no nights.</p>
@@ -826,7 +826,7 @@ function legForm({ id, trip, prefill, title } = {}) {
   const l = id ? D().legs.find(x => x.id === id) : Object.assign({ mode: 'Flight', trip_id: trip || (F().current || {}).id || '', date: tripDay(trip || (F().current || {}).id), people: trip ? tripPeople(trip).filter(p => P0(p).kind !== 'group') : [S.focus] }, prefill || {});
   if (!l.people || !l.people.length) l.people = [S.focus];
   openSheet(id ? 'Edit flight or drive' : (title || 'New flight or drive'), `${datalists()}<form id="legF">
-    <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Flight', 'Car', 'Train', 'Bus', 'Boat', 'Hike'], value: l.mode })}${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(), value: l.trip_id })}</div>
+    <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Flight', 'Car', 'Train', 'Bus', 'Boat', 'Hike', 'Overland'], value: l.mode })}${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(), value: l.trip_id })}</div>
     <div id="flightBits"><button type="button" class="btn small ghost" style="margin-top:10px" data-click="scanPass">📷 Scan a boarding pass</button>
       <div class="two">${field({ k: 'from_airport', label: 'From airport', value: l.from_airport, list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', value: l.to_airport, list: 'airportsList', ph: 'LGW' })}</div><div class="tiny muted" id="apHint"></div></div>
     <div class="two">${field({ k: 'from_place', label: 'From place', value: l.from_place, list: 'placesList' })}${field({ k: 'to_place', label: 'To place', value: l.to_place, list: 'placesList', hint: placeHint })}</div>
