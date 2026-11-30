@@ -669,7 +669,7 @@ async function placeFor(name) {
   if (mine) return mine.place;
   const parts = name.split(',').map(x => x.trim()).filter(Boolean), first = parts[0], qual = parts.slice(1).join(', ').toLowerCase();
   const search = async extra => { try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en${extra}`); return r.ok ? await r.json() : []; } catch (e) { return null; } };
-  const known = c => (D().countries.find(x => x.country.toLowerCase() === String(c || '').toLowerCase()) || {}).country;
+  const known = c => knownCountry(c);
   // a country's name on its own (Grenada, Caribbean): the country itself, not a town somewhere else with that name
   const asCountry = known(first) && !qual ? known(first) : null;
   if (asCountry) {
@@ -694,7 +694,9 @@ async function placeFor(name) {
   });
   if (!cands.length) throw new Error(`Couldn't find "${name}" in your countries. Try adding the state or country, like "Vail, Colorado", or use + New place.`);
   // what you typed after the comma narrows it down (", Spain" or ", Mississippi")
-  const narrowed = qual ? cands.filter(c => c.label.toLowerCase().includes(qual) || [c.country, c.state].some(x => String(x || '').toLowerCase() === qual)) : cands;
+  const qc = known(QUAL_ALIAS[qual] || qual), carib = /^(the )?caribbean|west indies$/.test(qual);
+  const narrowed = qual ? cands.filter(c => c.label.toLowerCase().includes(qual) || [c.country, c.state].some(x => String(x || '').toLowerCase() === qual)
+    || (qc && c.country === qc) || (carib && CARIBBEAN.includes(c.country))) : cands;
   const list = narrowed.length ? narrowed : cands;
   // nothing matched the words after the comma ("Caribbean"), but the name is a country: that's the one
   const ctry = !narrowed.length && known(first) ? cands.find(c => !c.city && c.country === known(first)) : null;
@@ -889,9 +891,38 @@ async function reverseGeocode(lat, lon) {
   const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&accept-language=en&lat=${lat}&lon=${lon}`);
   const j = await r.json(); return addressToPlace(j.address || {});
 }
+// the map search names some countries differently from your countries list
+const COUNTRY_ALIAS = { 'United States of America': 'United States', 'USA': 'United States', 'South Korea': 'Korea, South', 'North Korea': 'Korea, North',
+  'Myanmar': 'Myanmar (Burma)', 'Burma': 'Myanmar (Burma)', 'Czech Republic': 'Czechia', 'United States Virgin Islands': 'Virgin Islands (U.S.)',
+  'U.S. Virgin Islands': 'Virgin Islands (U.S.)', 'US Virgin Islands': 'Virgin Islands (U.S.)', 'Bosnia and Herzegovina': 'Bosnia-Herzegovina',
+  'Cabo Verde': 'Cape Verde', 'Democratic Republic of the Congo': 'Congo, Democratic Republic of', 'Republic of the Congo': 'Congo, Republic of the',
+  'Congo-Brazzaville': 'Congo, Republic of the', 'Timor-Leste': 'East Timor', 'Hong Kong': 'China, Hong Kong', 'Macao': 'China, Macau', 'Macau': 'China, Macau',
+  'Kiribati': 'Kiribati (Gilbert)', 'Federated States of Micronesia': 'Micronesia, Federated States', 'Micronesia': 'Micronesia, Federated States',
+  'Saint Vincent and the Grenadines': 'St Vincent and Grenadines', 'Palestinian Territories': 'West Bank / Gaza', 'Palestine': 'West Bank / Gaza',
+  'Holy See': 'Vatican City', 'The Bahamas': 'Bahamas', 'The Gambia': 'Gambia', 'Curaçao': 'Curacao', 'Réunion': 'Reunion', 'Ivory Coast': "Côte d'Ivoire",
+  'Türkiye': 'Turkey', 'Sahrawi Arab Democratic Republic': 'Western Sahara', 'Wallis and Futuna': 'Wallis and Futuna Islands',
+  'Svalbard and Jan Mayen': 'Svalbard', 'Saint Helena, Ascension and Tristan da Cunha': 'Saint Helena', 'Brunei Darussalam': 'Brunei', 'Lao PDR': 'Laos',
+  'Swaziland': 'Eswatini', 'Macedonia': 'North Macedonia', 'Russian Federation': 'Russia', 'Viet Nam': 'Vietnam', 'UK': 'United Kingdom' };
+// what you might type after a comma for one of those
+const QUAL_ALIAS = { usvi: 'Virgin Islands (U.S.)', 'us virgin islands': 'Virgin Islands (U.S.)', 'virgin islands': 'Virgin Islands (U.S.)', bvi: 'British Virgin Islands',
+  usa: 'United States', us: 'United States', uk: 'United Kingdom', england: 'United Kingdom', scotland: 'United Kingdom', wales: 'United Kingdom' };
+const CARIBBEAN = ['Anguilla', 'Antigua and Barbuda', 'Aruba', 'Bahamas', 'Barbados', 'Bermuda', 'British Virgin Islands', 'Cayman Islands', 'Cuba', 'Curacao', 'Dominica',
+  'Dominican Republic', 'Grenada', 'Guadeloupe', 'Haiti', 'Jamaica', 'Martinique', 'Montserrat', 'Puerto Rico', 'Saint Kitts and Nevis', 'Saint Lucia', 'Sint Maarten',
+  'St Vincent and Grenadines', 'Trinidad and Tobago', 'Turks and Caicos Islands', 'Virgin Islands (U.S.)'];
+const normCountry = c => String(c || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/&/g, 'and').replace(/\bsaint\b/g, 'st').replace(/\bthe\b/g, '').replace(/[^a-z]/g, '');
+// one of your countries, however the name was written
+function knownCountry(c) {
+  if (!c) return undefined; c = String(c).trim();
+  const lc = (COUNTRY_ALIAS[c] || c).toLowerCase(), n = normCountry(COUNTRY_ALIAS[c] || c);
+  const hit = D().countries.find(x => x.country.toLowerCase() === lc) || D().countries.find(x => normCountry(x.country) === n);
+  return hit ? hit.country : undefined;
+}
 function addressToPlace(a) {
-  let country = a.country || ''; const alias = { 'United States of America': 'United States', 'South Korea': 'Korea, South', 'Myanmar': 'Myanmar (Burma)', 'Czech Republic': 'Czechia' };
-  country = alias[country] || country;
+  let country = a.country || '';
+  country = knownCountry(country) || COUNTRY_ALIAS[country] || country;
+  // Puerto Rico, the US Virgin Islands, Guam and the like sometimes come back as a "state" of the United States: they count as their own place
+  const terr = country === 'United States' && a.state && knownCountry(a.state);
+  if (terr && terr !== 'United States') country = terr;
   return { city: a.city || a.town || a.village || a.municipality || a.county || '', state: country === 'United States' ? (a.state || '') : '', country };
 }
 function placeForm({ id, prefill, after: then } = {}) {
