@@ -931,13 +931,36 @@ async function shrink(file, max = 1800) {
     return await new Promise(res => c.toBlob(res, 'image/jpeg', 0.85));
   } finally { URL.revokeObjectURL(url); }
 }
+// when and where a photo was taken, from the camera's own notes in the file (read before it's shrunk, which drops them)
+const EXIFR = 'https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/lite.esm.mjs';
+async function photoExif(file) {
+  try {
+    const ex = await import(EXIFR), lib = ex.default || ex;
+    const [o, g] = await Promise.all([lib.parse(file).catch(() => null), lib.gps(file).catch(() => null)]);
+    const t = o && (o.DateTimeOriginal || o.CreateDate), pad = n => String(n).padStart(2, '0');
+    const taken = t instanceof Date && !isNaN(t) ? `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}T${pad(t.getHours())}:${pad(t.getMinutes())}` : null;
+    const ll = g && isFinite(g.latitude) && isFinite(g.longitude) && (g.latitude || g.longitude) ? [g.latitude, g.longitude] : null;
+    return { taken, ll };
+  } catch (e) { return {}; }
+}
+// the nearest of your places to a spot, if one is within 25 km
+function nearestPlace(ll) {
+  let best = null, km = 25;
+  D().places.forEach(p => { const q = X().ll[p.place]; if (!q) return; const k = hav(ll, q) * 1.609; if (k < km) { km = k; best = p.place; } });
+  return best;
+}
 async function uploadPhotos(files, meta) {
   let n = 0;
   for (const file of files) {
     toast(`Uploading photo ${++n} of ${files.length}…`);
-    const blob = await shrink(file), pid = newId();
+    const ex = await photoExif(file), blob = await shrink(file), pid = newId();
     const path = await db.upload(`photos/${meta.trip_id || 'misc'}/${pid}.jpg`, blob);
-    await save('photos', Object.assign({ id: pid, path, date: meta.date || new Date(file.lastModified).toISOString().slice(0, 10) }, meta));
+    const rec = Object.assign({ id: pid, path, date: meta.date || new Date(file.lastModified).toISOString().slice(0, 10) }, meta);
+    if (ex.taken) rec.date = ex.taken.slice(0, 10);
+    // the camera knows where it was: that beats the day's guess (which is where you slept, the end of the day)
+    if (ex.ll) { const pl = nearestPlace(ex.ll); if (pl !== rec.place) { rec.place = pl; rec.stay_id = null; } }
+    if (S.dbVersion >= 28) { rec.taken_at = ex.taken || null; rec.latlong = ex.ll ? `${ex.ll[0].toFixed(5)}, ${ex.ll[1].toFixed(5)}` : null; }
+    await save('photos', rec);
   }
   toast(`${files.length} photo${files.length === 1 ? '' : 's'} added`);
 }
@@ -1510,7 +1533,7 @@ async function flyover(id) {
   const box = $('#wrapped'); box.classList.remove('hidden');
   box.style.background = 'radial-gradient(120% 90% at 20% 10%, #1f2a44, #0d1018)';
   box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="fly-title"><b>${esc(t.name)}</b><div class="fly-hud"><span id="flyDate">${t.start_date ? niceDate(t.start_date) : ''}</span><span><b id="flyMiles">0</b> mi</span></div></div>
-    <canvas class="fly-canvas"></canvas><div class="fly-card hidden"></div>`;
+    <canvas class="fly-canvas"></canvas><div class="fly-elev hidden"></div><div class="fly-card hidden"></div><div class="fly-attr" style="display:none">Imagery © Esri, Maxar, Earthstar Geographics · Towns © OpenStreetMap</div>`;
   const st = { stop: false };
   box.onclick = e => { if (e.target.closest('[data-w=close]')) { st.stop = true; box.classList.add('hidden'); box.onclick = null; } else if (e.target.closest('[data-w=again]')) { st.stop = true; flyover(id); } };
   let land = null, borders = null;
@@ -1522,6 +1545,41 @@ async function flyover(id) {
   const lonlat = ll => [ll[1], ll[0]], done = [], dots = [];
   let cam = lonlat((legs[0] || { e: [X().ll[stays[0].place]] }).e[0]), zoom = 1, plane = null, miles = 0;
   const zoomFor = (a, b) => Math.max(1, Math.min(40, .9 / (d3.geoDistance(a, b) + .02)));
+  // close in, the flat globe turns into a satellite map with roads and town names (Esri's free tiles)
+  const tileImg = new Map(), ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+  const TILES = [ESRI + 'World_Imagery/MapServer/tile/', ESRI + 'Reference/World_Transportation/MapServer/tile/', ESRI + 'Reference/World_Boundaries_and_Places/MapServer/tile/'];
+  // only fetch tiles at the zoom a drive is followed at (not every level passed through while zooming)
+  let tileZ = null;
+  const getTile = (url, z) => { let im = tileImg.get(url); if (!im) { if (z !== tileZ) return null; im = new Image(); im.onload = () => { im.ok = true; }; im.src = url; tileImg.set(url, im); } return im.ok ? im : null; };
+  let tilesOn = false;
+  const drawTiles = () => {
+    const scale = R * zoom, zf = Math.log2(scale * 2 * Math.PI / 256), alpha = Math.max(0, Math.min(1, (zf - 5.5) / 1.5));
+    tilesOn = alpha > 0; if (!tilesOn) return;
+    const z = Math.min(17, Math.max(0, Math.round(zf))), n = 2 ** z, lat0 = cam[1] * Math.PI / 180;
+    const cx = Math.floor((cam[0] + 180) / 360 * n), cy = Math.floor((1 - Math.log(Math.tan(lat0) + 1 / Math.cos(lat0)) / Math.PI) / 2 * n);
+    const px = scale * 2 * Math.PI / n * Math.cos(lat0), span = Math.min(4, Math.ceil(Math.max(W, H) / 2 / Math.max(px, 1)) + 1);
+    const lon = x => x / n * 360 - 180, lat = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
+    ctx.save(); ctx.globalAlpha = alpha;
+    TILES.forEach(base => { for (let dy = -span; dy <= span; dy++) for (let dx = -span; dx <= span; dx++) {
+      const x = ((cx + dx) % n + n) % n, y = cy + dy; if (y < 0 || y >= n) continue;
+      const nw = [lon(cx + dx), lat(y)], se = [lon(cx + dx + 1), lat(y + 1)];
+      if (d3.geoDistance(nw, cam) > 1.4 || d3.geoDistance(se, cam) > 1.4) continue;
+      const a = proj(nw), b = proj(se); if (!a || !b || b[0] < 0 || b[1] < 0 || a[0] > W || a[1] > H) continue;
+      const im = getTile(`${base}${z}/${y}/${x}`, z); if (!im) continue;
+      ctx.drawImage(im, a[0], a[1], b[0] - a[0] + .6, b[1] - a[1] + .6);
+    } });
+    ctx.restore();
+  };
+  // towns you pass on a drive: their names pop up as the car goes by
+  const popped = [];
+  const drawTowns = () => {
+    const now = performance.now();
+    popped.forEach(tw => { const age = (now - tw.t0) / 2600; if (age > 1 || d3.geoDistance(tw.c, cam) > 1.2) return; const p = proj(tw.c); if (!p) return;
+      ctx.save(); ctx.globalAlpha = age < .15 ? age / .15 : age > .75 ? (1 - age) / .25 : 1;
+      ctx.font = '600 15px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(13,16,24,.85)'; ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(p[0], p[1], 3.5, 0, 7); ctx.fillStyle = '#f3d36b'; ctx.fill(); ctx.fillStyle = '#fff';
+      ctx.strokeText(tw.name, p[0], p[1] - 6); ctx.fillText(tw.name, p[0], p[1] - 6); ctx.restore(); });
+  };
   const draw = () => {
     proj.rotate([-cam[0], -cam[1]]).scale(R * zoom);
     ctx.clearRect(0, 0, W, H);
@@ -1529,18 +1587,44 @@ async function flyover(id) {
     ctx.beginPath(); path(d3.geoGraticule10()); ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = .6; ctx.stroke();
     if (land) { ctx.beginPath(); path(land); ctx.fillStyle = '#f3d36b'; ctx.fill(); }
     if (borders) { ctx.beginPath(); path(borders); ctx.strokeStyle = 'rgba(120,90,20,.45)'; ctx.lineWidth = .6; ctx.stroke(); }
+    drawTiles();
     done.forEach(x => { ctx.beginPath(); path({ type: 'LineString', coordinates: x.pts }); ctx.setLineDash(x.flight ? [5, 4] : []); ctx.strokeStyle = x.flight ? '#ffffff' : '#c8402f'; ctx.lineWidth = 2.2; ctx.stroke(); });
     ctx.setLineDash([]);
     dots.forEach(c => { if (d3.geoDistance(c, cam) > Math.PI / 2) return; const p = proj(c); ctx.beginPath(); ctx.arc(p[0], p[1], 4.5, 0, 7); ctx.fillStyle = '#c8402f'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); });
+    drawTowns();
     if (plane && d3.geoDistance(plane.at, cam) < Math.PI / 2) { const p = proj(plane.at); ctx.font = '22px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(plane.icon, p[0], p[1]); }
+    attr.style.display = tilesOn ? '' : 'none';
   };
   const anim = (ms, f) => new Promise(res => { const t0 = performance.now(); const step = now => { if (st.stop) return res(); const k = Math.min(1, (now - t0) / ms); f(k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2); draw(); if (k < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); });
   const wait = ms => new Promise(res => setTimeout(res, ms));
+  const attr = box.querySelector('.fly-attr'), elevBox = box.querySelector('.fly-elev');
   const card = box.querySelector('.fly-card'), hud = k => { $('#flyMiles').textContent = fmt(miles); if (k) $('#flyDate').textContent = niceDate(k); };
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   // photos: each one is shown once, at the stop it belongs to (its night, else its place on that day)
   const trip = (X().photosByTrip.get(id) || []).slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))), used = new Set();
-  const stopPhotos = s => { const out = trip.filter(p => !used.has(p.id) && (p.stay_id === s.id || (p.place === s.place && (!isDate(p.date) || (p.date >= s.arrive && p.date <= s.leave))) || (!p.place && !p.stay_id && isDate(p.date) && p.date >= s.arrive && p.date < s.leave))); out.forEach(p => used.add(p.id)); return out; };
+  // a photo with a known spot goes where it was taken: partway along a drive or flight, at the start of a
+  // day's travel (before you left), or at the stay it's nearest. legPhotos[legId] = [{ p, k }] with k in 0..1
+  const legPhotos = {}, sameDay = (p, d) => !isDate(p.date) || !isDate(d) || p.date === d;
+  trip.forEach(p => {
+    const ll = parseLL(p.latlong); if (!ll) return;
+    let best = null;
+    legs.forEach(x => {
+      if (!sameDay(p, x.l.date)) return;
+      const pts = isFlight(x.l) ? d3.range(0, 1.0001, .02).map(d3.geoInterpolate(lonlat(x.e[0]), lonlat(x.e[1]))).map(c => [c[1], c[0]]) : groundPoints(x.l, x.e[0], x.e[1]);
+      const at = along(pts); let bk = 0, bd = Infinity;
+      for (let i = 0; i <= 60; i++) { const k = i / 60, d = hav(ll, at(k)); if (d < bd) { bd = d; bk = k; } }
+      if (bd < 10 && (!best || bd < best.d)) best = { x, k: bk, d: bd };
+      // taken near where this travel starts (the airport is often miles from town): before you left
+      const d0 = Math.min(hav(ll, x.e[0]), X().ll[x.l.from_place] ? hav(ll, X().ll[x.l.from_place]) : Infinity);
+      if (d0 < 30 && (!best || d0 < best.d)) best = { x, k: 0, d: d0 };
+    });
+    const stayD = Math.min(...stays.filter(s => !isDate(p.date) || (p.date >= s.arrive && p.date <= s.leave)).map(s => hav(ll, X().ll[s.place])), Infinity);
+    // the end of a leg is where you stay: leave those to the stay, so they come after you arrive
+    if (best && best.k < .97 && best.d < stayD) { (legPhotos[best.x.l.id] = legPhotos[best.x.l.id] || []).push({ p, k: best.k < .03 ? 0 : best.k }); used.add(p.id); }
+  });
+  Object.values(legPhotos).forEach(a => a.sort((m, n) => m.k - n.k));
+  const nearStay = (p, s) => { const ll = parseLL(p.latlong); if (!ll) return null; const c = stays.filter(o => !isDate(p.date) || (p.date >= o.arrive && p.date <= o.leave)).sort((a, b) => hav(ll, X().ll[a.place]) - hav(ll, X().ll[b.place]))[0]; return c ? c.id === s.id : null; };
+  const stopPhotos = s => { const out = trip.filter(p => !used.has(p.id) && nearStay(p, s) !== false && (nearStay(p, s) || p.stay_id === s.id || (p.place === s.place && (!isDate(p.date) || (p.date >= s.arrive && p.date <= s.leave))) || (!p.place && !p.stay_id && isDate(p.date) && p.date >= s.arrive && p.date < s.leave))); out.forEach(p => used.add(p.id)); return out; };
   const showStop = async (place, d, sub, phs, story) => {
     const head = `<div class="k">${niceDate(d)}</div><b>${esc(String(place || '').split(',')[0])}</b><div class="s">${esc(String(place || '').split(',').slice(1).join(',').trim())}${sub ? ' · ' + esc(sub) : ''}</div>${story ? `<p>${esc(story.title || String(story.body || '').slice(0, 90))}</p>` : ''}`;
     const show = phs.slice(0, 12);
@@ -1552,17 +1636,63 @@ async function flyover(id) {
       await wait(reduce ? 600 : i ? 1800 : 2600);
     }
   };
+  // drives under ~400 miles are followed up close; look up their towns and (for mountain drives) the climb, ahead of time
+  const follow = x => !isFlight(x.l) && x.l.mode !== 'Boat' && num(x.l.miles) < 400 && hav(x.e[0], x.e[1]) > 1;
+  const extras = {};
+  const prep = x => {
+    const pts = groundPoints(x.l, x.e[0], x.e[1]), at = along(pts.length > 1 ? pts : [x.e[0], x.e[1]]);
+    const samp = d3.range(0, 1.0001, 1 / 40).map(at), out = { towns: [], elev: null };
+    const towns = (async () => {
+      const q = `[out:json][timeout:12];node(around:2500,${samp.map(p => p[0].toFixed(4) + ',' + p[1].toFixed(4)).join(',')})[place~"^(city|town|village)$"];out tags center 60;`;
+      const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q) }); if (!r.ok) return;
+      const j = await r.json(); out.towns = (j.elements || []).filter(e => e.tags && e.tags.name).map(e => ({ name: e.tags.name, c: [e.lon, e.lat], ll: [e.lat, e.lon] }));
+    })().catch(() => {});
+    const elev = (async () => {
+      const r = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${samp.map(p => p[0].toFixed(4)).join(',')}&longitude=${samp.map(p => p[1].toFixed(4)).join(',')}`); if (!r.ok) return;
+      const e = (await r.json()).elevation || []; if (e.length > 2 && Math.max(...e) - Math.min(...e) >= 450) out.elev = e.map(m => m * 3.28084);
+    })().catch(() => {});
+    out.ready = Promise.all([towns, elev]);
+    return out;
+  };
+  if (!reduce) ev.filter(x => x.kind === 'leg' && follow(x)).forEach(x => { extras[x.l.id] = prep(x); });
+  const showElev = (e, k) => {
+    if (!e) { elevBox.classList.add('hidden'); return; }
+    const w = 180, h = 46, lo = Math.min(...e), hi = Math.max(...e), X0 = i => i / (e.length - 1) * w, Y = v => h - 4 - (v - lo) / (hi - lo || 1) * (h - 8);
+    const i = Math.min(e.length - 1, Math.round(k * (e.length - 1)));
+    elevBox.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path d="M0 ${h} ${e.map((v, j) => `L${X0(j).toFixed(1)} ${Y(v).toFixed(1)}`).join(' ')} L${w} ${h} Z" fill="rgba(243,211,107,.25)" stroke="#f3d36b" stroke-width="1.5"/><circle cx="${X0(i)}" cy="${Y(e[i])}" r="3.5" fill="#fff"/></svg><span>${fmt(e[i])} ft</span>`;
+    elevBox.classList.remove('hidden');
+  };
+  const showLegPhoto = async (x, ph) => {
+    card.innerHTML = `<div class="polaroid">${img(ph.path)}${ph.caption ? `<div>${esc(ph.caption)}</div>` : ''}</div><div class="k">${niceDate(ph.date || x.l.date)}${ph.taken_at ? ' · ' + esc(ph.taken_at.slice(11, 16)) : ''}</div><b>${esc(legName(x.l))}</b>`;
+    hydrateImages(card); card.classList.remove('hidden'); await wait(reduce ? 600 : 2600); card.classList.add('hidden');
+  };
   for (const x of ev) {
     if (st.stop) return;
     if (x.kind === 'leg') {
       const a = lonlat(x.e[0]), b = lonlat(x.e[1]), flight = isFlight(x.l), road = flight ? null : groundPoints(x.l, x.e[0], x.e[1]), walk = road && road.length > 2 ? along(road) : null, gi = walk ? k => lonlat(walk(k)) : d3.geoInterpolate(a, b), z1 = zoomFor(a, b), cam0 = cam, z0 = zoom, ci = d3.geoInterpolate(cam0, a);
       hud(x.l.date); card.classList.add('hidden');
-      if (!reduce) await anim(700, k => { cam = ci(k); zoom = z0 + (z1 - z0) * k; });
+      const xt = extras[x.l.id], close = !!xt, zf = close ? Math.max(z1, (Math.max(W, H) * 6371 / 45) / R) : z1;
+      tileZ = Math.min(17, Math.max(0, Math.round(Math.log2(R * zf * 2 * Math.PI / 256))));
+      if (!reduce) await anim(close ? 1400 : 700, k => { cam = ci(k); zoom = z0 + (zf - z0) * k; });
+      if (xt) await Promise.race([xt.ready, wait(2500)]);
       const line = { flight, pts: [a] }; done.push(line); const m0 = miles;
-      const ms = reduce ? 0 : Math.max(900, Math.min(3600, 500 + Math.sqrt(num(x.l.miles)) * 35));
+      const ms = reduce ? 0 : close ? Math.max(4000, Math.min(14000, num(x.l.miles) * 90)) : Math.max(900, Math.min(3600, 500 + Math.sqrt(num(x.l.miles)) * 35));
       plane = { flight, at: a, icon: legEmoji(x.l) };
-      if (ms) await anim(ms, k => { const c = gi(k); cam = c; plane.at = c; line.pts = walk ? walk.upTo(k).map(lonlat) : d3.range(0, k + 1e-9, Math.max(k / 40, .001)).map(gi).concat([c]); miles = m0 + num(x.l.miles) * k; hud(); });
+      const seen = new Set(), stopsOnLeg = (legPhotos[x.l.id] || []).slice();
+      const step = k => { const c = gi(k); cam = c; plane.at = c; line.pts = walk ? walk.upTo(k).map(lonlat) : d3.range(0, k + 1e-9, Math.max(k / 40, .001)).map(gi).concat([c]); miles = m0 + num(x.l.miles) * k; hud();
+        if (xt) { const here = [c[1], c[0]]; xt.towns.forEach(tw => { if (!seen.has(tw.name) && hav(here, tw.ll) < 2) { seen.add(tw.name); popped.push({ name: tw.name, c: tw.c, t0: performance.now() }); } }); if (xt.elev) showElev(xt.elev, k); } };
+      // photos taken before you left come first, then each one where it was taken along the way
+      while (stopsOnLeg.length && stopsOnLeg[0].k === 0 && !st.stop) await showLegPhoto(x, stopsOnLeg.shift().p);
+      let k0 = 0;
+      for (const sp of stopsOnLeg.concat([{ k: 1 }])) {
+        if (st.stop) return;
+        const k1 = sp.k, part = ms * (k1 - k0);
+        if (part > 0) await anim(part, f => step(k0 + (k1 - k0) * f)); else step(k1);
+        if (sp.p) { draw(); await showLegPhoto(x, sp.p); }
+        k0 = k1;
+      }
       line.pts = walk ? road.map(lonlat) : d3.range(0, 1.0001, .025).map(gi); miles = m0 + num(x.l.miles); cam = b; plane = null; hud(); draw();
+      elevBox.classList.add('hidden');
       // got out somewhere without staying the night (a layover you left the airport for, a stop on a drive): show its photos
       const here = x.l.to_place, sleeps = stays.some(s => s.place === here && s.arrive <= x.l.date && x.l.date <= s.leave);
       const phs = here && !sleeps ? trip.filter(p => !used.has(p.id) && (p.leg_id === x.l.id || (p.place === here && p.date === x.l.date))) : [];

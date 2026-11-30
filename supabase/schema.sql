@@ -125,6 +125,8 @@ create table if not exists photos (
   story_id text references stories(id) on delete set null,
   place text references places(place) on update cascade,
   people text[] default '{}',
+  taken_at text,                                 -- camera time, local wall clock (YYYY-MM-DDTHH:MM)
+  latlong text,                                  -- where the camera was, from the photo file
   created_at timestamptz default now()
 );
 
@@ -177,7 +179,7 @@ create table if not exists routes (
 
 -- Each data update records its number here, so the app can say which update to run next.
 create table if not exists app_settings (key text primary key, value text);
-insert into app_settings (key, value) values ('schema_version', '26') on conflict do nothing;
+insert into app_settings (key, value) values ('schema_version', '28') on conflict do nothing;
 
 -- ---------------------------------------------------------------- access
 -- Only people listed with an email can read or write anything.

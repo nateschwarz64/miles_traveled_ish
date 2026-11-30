@@ -5,7 +5,7 @@ export const TABLES = ['people','homes','countries','places','airports','trips',
 // tables added by later SQL updates: the app still loads before they exist, and says which update to run
 export const OPTIONAL = { summits: 15, app_settings: 16 };
 // the newest SQL update this version of the app needs (each update file records its number in app_settings)
-export const NEEDS_UPDATE = 26;
+export const NEEDS_UPDATE = 28;
 export const KEY = { places: 'place', airports: 'code', countries: 'country' };
 const keyOf = t => KEY[t] || 'id';
 
