@@ -2199,11 +2199,21 @@ function startGroupReplay(ids) {
   $('#gpSpeed').onclick = () => { st.speed = st.speed === 1 ? 4 : st.speed === 4 ? 16 : 1; $('#gpSpeed').textContent = st.speed + '×'; };
   $('#gpStop').onclick = () => { stopReplay(); drawMap(); };
   $('#gpBack').onclick = () => startFamilyPaths();
-  // everyone not moving right now, grouped by where they are
+  // everyone starts on the map where their first flight or drive leaves from, so their label is there from the start
+  legs.forEach(x => x.who.forEach(id => { if (!where[id]) where[id] = { ll: x.e[0], key: x.l.from_place || x.e[0].join(',') }; }));
+  // everyone not moving right now, grouped by where they are. Markers that haven't changed are left alone,
+  // so labels stay put instead of blinking off and on at every step.
+  const still = new Map();
   const drawStill = (moving, d) => {
-    marks.clearLayers(); const at = {};
+    const at = {};
     Object.entries(where).forEach(([id, w]) => { if (moving.has(id)) return; (at[w.key] = at[w.key] || { ll: w.ll, who: [] }).who.push(id); });
-    Object.values(at).forEach(a => L.marker(a.ll, { icon: dotIcon(a.who, null, d), zIndexOffset: 200 }).bindTooltip(a.who.map(id => esc(P0(id).name)).join(', ')).addTo(marks));
+    still.forEach((m, k) => { if (!at[k]) { marks.removeLayer(m.marker); still.delete(k); } });
+    Object.entries(at).forEach(([k, a]) => {
+      const sig = a.who.join(',') + '|' + label(a.who, d), old = still.get(k);
+      if (old && old.sig === sig) return;
+      if (old) { old.marker.setIcon(dotIcon(a.who, null, d)); old.marker.setTooltipContent(a.who.map(id => esc(P0(id).name)).join(', ')); old.sig = sig; return; }
+      still.set(k, { sig, marker: L.marker(a.ll, { icon: dotIcon(a.who, null, d), zIndexOffset: 200 }).bindTooltip(a.who.map(id => esc(P0(id).name)).join(', ')).addTo(marks) });
+    });
   };
   let i = 0, lastD = null;
   const nextStep = () => {
@@ -2224,7 +2234,9 @@ function startGroupReplay(ids) {
         anims.forEach(a => { const at = a.walk(k); a.line.setLatLngs(splitDateline(a.walk.upTo(k))); a.m.setLatLng([at[0], wrapLng(at[1])]); });
         st.miles = m0 + add * k; $('#gpMiles').textContent = fmt(st.miles);
         if (k < 1) return requestAnimationFrame(tick);
+        // hand the travelers straight back to a still marker where they landed, so their label never disappears
         anims.forEach(a => { g.removeLayer(a.m); a.x.who.forEach(id => where[id] = { ll: a.x.e[1], key: a.x.l.to_place || a.x.e[1].join(',') }); });
+        drawStill(new Set(), step.d);
         setTimeout(nextStep, 140 / st.speed);
       };
       requestAnimationFrame(tick);
@@ -2233,6 +2245,7 @@ function startGroupReplay(ids) {
     if (gap > 45) { const y = Math.floor(gap / 365), mo = Math.round(gap / 30); $('#gpSub').textContent = `… ${y >= 1 ? y + ' year' + (y === 1 ? '' : 's') : mo + ' months'} later`; setTimeout(run, 700 / st.speed); }
     else run();
   };
+  drawStill(new Set(), steps[0].d);
   nextStep();
   mapLayers.replay = g;
 }
