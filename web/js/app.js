@@ -451,7 +451,8 @@ async function setNights(id, d, n, place, transit) {
   const end = addDays(d, n), cover = nightStay(id, d);
   let people = cover && cover.people && cover.people.length ? cover.people.slice() : tripPeople(id).filter(p => P0(p).kind !== 'group');
   const sameAsTrip = !cover || !(cover.ownPeople || []).length;
-  if (!people.includes(S.focus)) people.push(S.focus);
+  // filling in someone else's trip doesn't put you on it
+  if (!people.includes(S.focus) && (!people.length || tripWho(id).includes(S.focus))) people.push(S.focus);
   const share = s => (s.people || []).some(p => people.includes(p));
   const hit = D().stays.filter(s => s.arrive < end && d < s.leave && share(s));
   const ups = new Map(), dels = new Set();
@@ -520,7 +521,14 @@ function tripHtml(id) {
 // one ended) are flagged so they can be filled in.
 const townOf = p => (X().place[p] || {}).parent || p;
 const samePlace = (a, b) => !!a && !!b && (a === b || townOf(a) === townOf(b));
-function homeOn(d) { const hs = D().homes.filter(h => h.person_id === S.focus && (!d || h.from_date <= d)).sort((a, b) => a.from_date < b.from_date ? -1 : 1); return (hs[hs.length - 1] || {}).place || ''; }
+function homeOn(d, pid = S.focus) { const hs = D().homes.filter(h => h.person_id === pid && (!d || h.from_date <= d)).sort((a, b) => a.from_date < b.from_date ? -1 : 1); return (hs[hs.length - 1] || {}).place || ''; }
+// home for a trip: whoever you're viewing if they went, otherwise the first person on it with a home logged
+// (filling in a trip for someone else used to start from a blank place and fail to save)
+function tripHome(id, d) {
+  const who = tripPeople(id).filter(p => !isGroup(p)), order = (who.includes(S.focus) ? [S.focus].concat(who) : who.concat(S.focus)).concat(S.me ? S.me.id : []);
+  for (const p of order) { const h = homeOn(d, p); if (h) return h; }
+  return '';
+}
 function tripStops(id) {
   const all = orderLegs(X().legsByTrip.get(id) || []), legs = all.filter(l => isDate(l.date)), undated = all.filter(l => !isDate(l.date));
   const stays = (X().staysByTrip.get(id) || []).slice().sort((a, b) => a.arrive < b.arrive ? -1 : 1), used = new Set();
@@ -549,7 +557,7 @@ function routeHtml(id) {
       <div class="stop"><span class="dot">${n ? '🛏' : '○'}</span><div class="grow tap" data-click="dayNight" data-arg="${esc(id + '|' + (x.stay ? x.stay.arrive : x.date))}"><b>${esc(x.place || '?')}</b>
         <div class="s">${niceDate(x.stay ? x.stay.arrive : x.date) || 'no date'} · ${n ? `${n} night${n === 1 ? '' : 's'}` : 'passed through'}${x.stay && x.stay.in_transit ? ' · layover' : ''}${x.stay && x.stay.confidence && x.stay.confidence !== 'Exact' ? ' · ' + esc(x.stay.confidence.toLowerCase()) : ''}</div></div>${faces(((x.stay || x.leg || {}).ownPeople || []).filter(p => p !== S.focus), 20, 3)}</div>`;
   };
-  const home = homeOn(last.date);
+  const home = tripHome(id, last.date);
   return `<div class="card route">${stops.map(row).join('') || '<div class="empty">No stops yet. Add the first place you went.</div>'}
     <div class="row wrap" style="gap:8px;margin-top:10px"><button class="btn small" data-click="nextStop" data-arg="${esc(id)}">+ Next stop</button>${home && !samePlace(last.place, home) && stops.length > 1 ? `<button class="btn small ghost" data-click="backHome" data-arg="${esc(id)}">🏠 Back home</button>` : ''}</div>
     <p class="tiny muted" style="margin:8px 0 0">Tap a stop to change its nights, or a ✈︎/🚗 line to edit that flight or drive.</p></div>
@@ -557,41 +565,56 @@ function routeHtml(id) {
 }
 // the next stop on a trip: where you went, how, when, and for how many nights. It adds the flight or drive
 // from the last stop, and the nights (joined onto a stay right before or after in the same place).
+// "Add & next stop" saves it and opens the next one straight away, so a whole trip goes in stop after stop.
 function nextStop(id, prefill = {}) {
   const { last } = tripStops(id), lastLeave = last.stay ? last.stay.leave : last.date;
-  const from = prefill.from || last.place || homeOn(S.today), date = prefill.date || lastLeave || (X().trip[id] || {}).start_date || S.today;
+  const date = prefill.date || lastLeave || (X().trip[id] || {}).start_date || S.today;
+  const from = prefill.from || last.place || tripHome(id, date);
   openSheet(prefill.title || 'Next stop', `${datalists()}<form id="stopF">
-    ${field({ k: 'to', label: prefill.first ? 'First place you went' : 'Where to', value: prefill.to || '', list: 'placesList', hint: prefill.first ? `Leaving from ${esc(from || '?')}. You can add more stops after this one. ${placeHint}` : `From ${esc(from || '?')}. ${placeHint}` })}
+    ${field({ k: 'from', label: 'Leaving from', value: from, list: 'placesList' })}
+    ${field({ k: 'to', label: prefill.first ? 'First place you went' : 'Where to', value: prefill.to || '', list: 'placesList', hint: prefill.first ? `You can add more stops after this one. ${placeHint}` : placeHint })}
     <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike', 'Overland'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
     <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}<div class="tiny muted" id="apHint" style="grid-column:1/-1"></div></div>
-    ${field({ k: 'pass', label: 'Overnight', type: 'check', text: "Didn't stay the night (passed through)", value: prefill.nights === 0 })}
+    ${field({ k: 'pass', label: 'Overnight', type: 'check', text: "Didn't stay the night (passed through, or more stops that day)", value: prefill.nights === 0 })}
     <p class="tiny muted">You'll stay there every night until the next day you travel somewhere else. Coming home adds no nights.</p>
-    <button class="btn" style="width:100%;margin-top:16px">Add stop</button></form>`, body => {
+    <div class="row" style="gap:8px;margin-top:16px"><button class="btn grow" name="go" value="next" type="submit">Add &amp; next stop</button><button class="btn ghost grow" name="go" value="done" type="submit">Add stop</button></div></form>`, body => {
     const f = body.querySelector('#stopF'), g = n => f.querySelector(`[name="${n}"]`);
-    let picked = !!prefill.mode;
+    let picked = !!prefill.mode, go = 'next';
+    f.querySelectorAll('button[name=go]').forEach(b => b.addEventListener('click', () => { go = b.value; }));
     const sync = () => {
-      const a = X().ll[from], b = X().ll[g('to').value];
+      const a = X().ll[g('from').value] || (pickedPlace(g('from').value) || {}).ll, b = X().ll[g('to').value] || (pickedPlace(g('to').value) || {}).ll;
       if (!picked && a && b) g('mode').value = hav(a, b) > 500 ? 'Flight' : 'Car';
       body.querySelector('#apRow').style.display = g('mode').value === 'Flight' ? '' : 'none';
       body.querySelector('#apHint').textContent = g('mode').value === 'Flight' ? airportHint(g('from_airport').value, g('to_airport').value) : '';
     };
-    g('mode').addEventListener('change', () => { picked = true; sync(); }); g('to').addEventListener('change', sync);
+    g('mode').addEventListener('change', () => { picked = true; sync(); }); ['from', 'to'].forEach(k => g(k).addEventListener('change', sync));
     ['from_airport', 'to_airport'].forEach(k => { g(k).addEventListener('input', sync); g(k).addEventListener('change', sync); }); sync();
-    f.onsubmit = e => { e.preventDefault(); submit(async () => {
-      const r = readForm(f), to = await placeFor(r.to); if (!to) throw new Error('Where did you go?');
+    f.onsubmit = e => { e.preventDefault(); if (e.submitter && e.submitter.value) go = e.submitter.value; submit(async () => {
+      const r = readForm(f);
+      if (!r.from) throw new Error('Where did the trip leave from? Type a town, or pick it on the map.');
+      if (!r.to) throw new Error('Where did you go?');
       if (!r.date) throw new Error('Pick the date you went.');
+      const from = await placeFor(r.from), to = await placeFor(r.to);
+      if (!from || !X().place[from]) throw new Error(`Couldn't find "${r.from}". Pick it from the list or on the map.`);
+      if (!to || !X().place[to]) throw new Error(`Couldn't find "${r.to}". Pick it from the list or on the map.`);
       const fa = r.mode === 'Flight' ? airportCode(r.from_airport) : null, ta = r.mode === 'Flight' ? airportCode(r.to_airport) : null;
       for (const [c, pl] of [[fa, from], [ta, to]]) if (c && !X().airport[c]) await save('airports', { code: c, name: c, place: pl, latlong: (X().place[pl] || {}).latlong || null });
       const ap = c => c && X().airport[c] && parseLL(X().airport[c].latlong), A = ap(fa) || X().ll[from], B = ap(ta) || X().ll[to];
+      // another stop on the same day goes after the ones already there
+      const sameDay = orderLegs((X().legsByTrip.get(id) || []).filter(l => l.date === r.date)), seq = sameDay.length ? sameDay.length + 1 : null;
       const leg = { id: newId(), trip_id: id, mode: r.mode, date: r.date, from_place: from, to_place: to, from_airport: fa, to_airport: ta, people: [], date_confidence: 'Exact',
-        miles: A && B ? Math.round(hav(A, B) * (r.mode === 'Flight' ? 1 : 1.25)) : null, ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}) };
+        miles: A && B ? Math.round(hav(A, B) * (r.mode === 'Flight' ? 1 : 1.25)) : null, ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}), ...(seq && S.dbVersion >= 20 ? { seq } : {}) };
+      const home = tripHome(id, r.date);
       // the last place you stayed now runs right up to this travel day
       const ls = tripStops(id).last.stay;
-      if (ls && ls.leave < r.date && samePlace(ls.place, from) && !samePlace(from, homeOn(r.date))) await setNights(id, ls.leave, daysBetween(ls.leave, r.date), ls.place, !!ls.in_transit);
+      if (ls && ls.leave < r.date && samePlace(ls.place, from) && !samePlace(from, home)) await setNights(id, ls.leave, daysBetween(ls.leave, r.date), ls.place, !!ls.in_transit);
+      if (seq && S.dbVersion >= 20) await saveMany('legs', sameDay.map((x, k) => ({ id: x.id, trip_id: x.trip_id, mode: x.mode, seq: k + 1 })));
       await save('legs', leg);
-      const n = r.pass || samePlace(to, homeOn(r.date)) ? 0 : nightsUntilNext(id, r.date, to);
+      const backHome = samePlace(to, home), n = r.pass || backHome ? 0 : nightsUntilNext(id, r.date, to);
       if (n) await setNights(id, r.date, n, to, false);
       toast(n ? `Added ${to.split(',')[0]}, ${n} night${n === 1 ? '' : 's'}` : `Added ${to.split(',')[0]}`); closeSheet(); refresh();
+      // keep going: the next stop starts from here, on the same day if you didn't stay the night
+      if (go === 'next' && !backHome) nextStop(id, { from: to, date: n ? addDays(r.date, n) : r.date, title: 'Next stop' });
     }); };
   });
 }
@@ -683,6 +706,7 @@ function tripOptions(blank = true) {
 async function placeFor(name) {
   name = String(name || '').trim(); if (!name) return name;
   if (X().place[name]) return name;
+  if (picked[name]) return saveCand(picked[name]);
   const parts = name.split(',').map(x => x.trim()).filter(Boolean), first = parts[0], qual = parts.slice(1).join(', ').toLowerCase();
   // one of your places, typed in full, or just its town ("Vail" for "Vail, Colorado"), unless the name is a country on its own
   const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || (!qual && knownCountry(first) ? null : D().places.find(p => p.place.toLowerCase().startsWith(lc + ',')));
@@ -703,13 +727,7 @@ async function placeFor(name) {
   // every match that's a place in one of your countries, named the way your places are (Town, State / Town, Country)
   const seen = new Set(), cands = [];
   (a1 || []).concat(a2 || []).forEach(hit => {
-    const g = addressToPlace(hit.address || {}), country = known(g.country); if (!country) return;
-    const town = ['city', 'town', 'village', 'hamlet', 'suburb', 'municipality'].includes(hit.addresstype);
-    const city = hit.addresstype === 'country' ? null : town ? (g.city || hit.name) : (hit.name || g.city || first);
-    const state = country === 'United States' ? g.state : null;
-    const place = city ? [city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ') : country;
-    if (seen.has(place)) return; seen.add(place);
-    cands.push({ hit, place, city, state, country, label: hit.display_name });
+    const c = hitToCand(hit, first); if (!c || seen.has(c.place)) return; seen.add(c.place); cands.push(c);
   });
   if (!cands.length) throw new Error(`Couldn't find "${name}" in your countries. Try adding the state or country, like "Vail, Colorado", or use + New place.`);
   // what you typed after the comma narrows it down (", Spain" or ", Mississippi")
@@ -721,10 +739,25 @@ async function placeFor(name) {
   const ctry = !narrowed.length && known(first) ? cands.find(c => !c.city && c.country === known(first)) : null;
   const pick = ctry || (list.length === 1 ? list[0] : await pickPlace(name, list.slice(0, 6)));
   if (!pick) throw new Error(`Pick which "${first}" you meant, or add it with + New place.`);
-  if (X().place[pick.place]) return pick.place;
-  await save('places', { place: pick.place, city: pick.city, state: pick.state, country: pick.country, latlong: `${(+pick.hit.lat).toFixed(5)}, ${(+pick.hit.lon).toFixed(5)}` });
-  toast(`Added ${pick.place} to your places`);
-  return pick.place;
+  return saveCand(pick);
+}
+// one map-search hit, named the way your places are (Town, State / Town, Country); null if its country isn't on your list
+function hitToCand(hit, first) {
+  const g = addressToPlace(hit.address || {}), country = knownCountry(g.country); if (!country) return null;
+  const town = ['city', 'town', 'village', 'hamlet', 'suburb', 'municipality'].includes(hit.addresstype);
+  const city = hit.addresstype === 'country' ? null : town ? (g.city || hit.name) : (hit.name || g.city || first);
+  const state = country === 'United States' ? g.state : null;
+  const place = city ? [city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ') : country;
+  const parent = !town && g.city && city !== g.city ? [g.city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ') : null;
+  return { hit, place, city, state, country, parent, label: hit.display_name, latlong: `${(+hit.lat).toFixed(5)}, ${(+hit.lon).toFixed(5)}` };
+}
+async function saveCand(c) {
+  if (X().place[c.place]) return c.place;
+  const rec = { place: c.place, city: c.city, state: c.state, country: c.country, latlong: c.latlong };
+  if (c.parent && S.dbVersion >= 19 && X().place[c.parent]) Object.assign(rec, { parent: c.parent, kind: 'spot' });
+  await save('places', rec);
+  toast(`Added ${c.place} to your places`);
+  return c.place;
 }
 // more than one place has that name: ask which, over whatever form is open
 function pickPlace(name, list) {
@@ -735,7 +768,146 @@ function pickPlace(name, list) {
     document.body.appendChild(box);
   });
 }
-const placeHint = 'Type any town. New ones are found and added for you. <a href="#" data-click="newPlace">+ New place</a>';
+const placeHint = 'Start typing and pick from the list, or <a href="#" data-click="mapPick">📍 tap it on a map</a>.';
+// ------------------------------------------------------------------ place boxes
+// Every place box suggests as you type: your own places first, then matches from the map search (OpenStreetMap).
+// "📍 Pick it on the map" lets you tap the exact spot. A new place is only added when the form is saved.
+const picked = {}; // name → a place picked from the map search or the map, saved by placeFor
+const pickedPlace = name => picked[name] && { ll: parseLL(picked[name].latlong) };
+const nomCache = new Map();
+async function nomSearch(q) {
+  if (nomCache.has(q)) return nomCache.get(q);
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en&q=${encodeURIComponent(q)}`);
+    const j = r.ok ? await r.json() : []; nomCache.set(q, j); return j;
+  } catch (e) { return null; }
+}
+function localPlaces(q, n = 6) {
+  const f = foldText(q); if (!f) return [];
+  return D().places.map(p => { const nm = foldText(p.place), sc = nm.startsWith(f) ? 3 : nm.split(/[ ,]+/).some(w => w.startsWith(f)) ? 2 : nm.includes(f) ? 1 : 0; return { p, sc }; })
+    .filter(x => x.sc).sort((a, b) => b.sc - a.sc || a.p.place.length - b.p.place.length).slice(0, n).map(x => x.p);
+}
+let dropFor = null, dropTimer = 0, dropSeq = 0, dropOn = -1;
+function placeDrop() {
+  let d = $('#placeDrop'); if (d) return d;
+  d = document.createElement('div'); d.id = 'placeDrop'; d.className = 'place-drop hidden'; document.body.appendChild(d);
+  d.addEventListener('mousedown', e => e.preventDefault()); // keep the box focused while tapping a suggestion
+  d.addEventListener('click', e => { const t = e.target.closest('[data-i]'); if (t) choosePlace(t.dataset.i); });
+  return d;
+}
+function hideDrop() { const d = $('#placeDrop'); if (d) d.classList.add('hidden'); dropFor = null; dropOn = -1; }
+function showDrop(inp, items, note) {
+  const d = placeDrop(); dropFor = inp; dropOn = -1; d._items = items;
+  d.innerHTML = items.map((it, i) => `<div class="pd-item" data-i="${i}">${it.html}</div>`).join('') + (note ? `<div class="pd-note">${esc(note)}</div>` : '') + '<div class="pd-item pd-map" data-i="map">📍 Pick it on the map</div>';
+  d.classList.remove('hidden'); placeDropAt();
+}
+function placeDropAt() {
+  const d = $('#placeDrop'); if (!d || !dropFor) return;
+  if (!dropFor.isConnected) return hideDrop();
+  const r = dropFor.getBoundingClientRect(), w = Math.min(Math.max(r.width, 280), innerWidth - 16);
+  Object.assign(d.style, { left: Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px', top: r.bottom + 2 + 'px', width: w + 'px', maxHeight: Math.max(160, innerHeight - r.bottom - 12) + 'px' });
+}
+function choosePlace(i) {
+  const inp = dropFor; if (!inp) return;
+  if (i === 'map') { hideDrop(); return mapPick(null, inp); }
+  const it = (placeDrop()._items || [])[+i]; if (!it) return;
+  if (it.cand) picked[it.value] = it.cand;
+  setPlaceValue(inp, it.value); hideDrop();
+}
+function setPlaceValue(inp, v) {
+  inp.value = v; inp._quiet = true;
+  inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
+}
+function placeInput(inp) {
+  clearTimeout(dropTimer);
+  if (inp._quiet) { inp._quiet = false; return; }
+  const q = inp.value.trim(), mine = localPlaces(q).map(p => ({ value: p.place, html: `<b>${esc(p.place)}</b><small>one of your places</small>` }));
+  const look = q.length >= 3 && !X().place[q] && !picked[q];
+  showDrop(inp, mine, look ? 'Searching the map…' : '');
+  if (!look) return;
+  const seq = ++dropSeq;
+  dropTimer = setTimeout(async () => {
+    const hits = await nomSearch(q); if (seq !== dropSeq || dropFor !== inp) return;
+    const seen = new Set(mine.map(m => m.value)), more = [];
+    (hits || []).forEach(h => { const c = hitToCand(h, q.split(',')[0]); if (!c || seen.has(c.place)) return; seen.add(c.place); more.push({ value: c.place, cand: c, html: `<b>${esc(c.place)}</b><small>${esc(c.label)}</small>` }); });
+    showDrop(inp, mine.concat(more.slice(0, 6)), hits === null ? "Couldn't reach the map search. Check your connection." : more.length || mine.length ? '' : 'Nothing found. Try adding the state or country, or pick it on the map.');
+  }, 450);
+}
+const isPlaceBox = el => el && el.tagName === 'INPUT' && (el.getAttribute('list') === 'placesList' || el.dataset.place);
+document.addEventListener('focusin', e => {
+  const inp = e.target; if (!isPlaceBox(inp)) return;
+  if (!inp.dataset.place) { inp.removeAttribute('list'); inp.dataset.place = '1'; inp.addEventListener('input', () => placeInput(inp)); }
+  placeInput(inp);
+});
+document.addEventListener('focusout', e => { if (e.target === dropFor) setTimeout(() => { if (document.activeElement !== dropFor) hideDrop(); }, 150); });
+document.addEventListener('keydown', e => {
+  if (!dropFor || e.target !== dropFor) return;
+  const items = [...placeDrop().querySelectorAll('.pd-item')];
+  if (e.key === 'Escape') { hideDrop(); return; }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); dropOn = (dropOn + (e.key === 'ArrowDown' ? 1 : items.length - 1) + (dropOn < 0 && e.key === 'ArrowUp' ? 1 : 0)) % items.length; items.forEach((x, k) => x.classList.toggle('on', k === dropOn)); return; }
+  if (e.key === 'Enter' && dropOn >= 0 && items[dropOn]) { e.preventDefault(); choosePlace(items[dropOn].dataset.i); }
+});
+document.addEventListener('scroll', e => { if (dropFor && e.target !== placeDrop()) placeDropAt(); }, true);
+addEventListener('resize', () => placeDropAt());
+
+// Tap the map to pick a place: the town it's in is named for you, or name the exact spot (a campground, a church).
+function mapPick(_, el) {
+  const inp = el && el.tagName === 'INPUT' ? el : el && (el.closest('div').parentElement || document).querySelector('input[data-place],input[list="placesList"]');
+  if (!inp) return;
+  const near = X().ll[inp.value] || (pickedPlace(inp.value) || {}).ll
+    || [...(inp.form || document).querySelectorAll('input[data-place],input[list="placesList"]')].map(i => X().ll[i.value]).find(Boolean)
+    || X().ll[homeOn(S.today)] || X().ll[homeOn(S.today, S.me && S.me.id)];
+  const box = document.createElement('div'); box.className = 'map-pick';
+  box.innerHTML = `<div class="mp-card"><div class="mp-top"><input id="mpSearch" placeholder="Search for a town, park or address…" autocomplete="off"><button type="button" class="btn small" id="mpGo">Find</button><button type="button" class="icon" id="mpClose" aria-label="Close">✕</button></div>
+    <div id="mpResults" class="mp-results"></div><div id="mpMap" class="mp-map"></div>
+    <div class="mp-bottom"><div class="tiny muted" id="mpWhere">Tap the map where it is.</div>
+      <div id="mpName" style="display:none"><label for="mpNameIn">Call it</label><input id="mpNameIn" autocomplete="off"><div id="mpChips" class="mp-chips"></div>
+      <button type="button" class="btn" id="mpUse" style="width:100%;margin-top:10px">Use this place</button></div></div></div>`;
+  document.body.appendChild(box);
+  const m = L.map(box.querySelector('#mpMap'), { worldCopyJump: true }).setView(near || [30, 0], near ? 10 : 2);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+  setTimeout(() => m.invalidateSize(), 50);
+  let pin = null, cand = null, rseq = 0;
+  const close = () => { m.remove(); box.remove(); };
+  box.querySelector('#mpClose').onclick = close;
+  const drop = async (lat, lon, zoom) => {
+    if (pin) pin.setLatLng([lat, lon]); else pin = L.circleMarker([lat, lon], { radius: 10, color: '#fff', weight: 3, fillColor: '#d9480f', fillOpacity: 1 }).addTo(m);
+    if (zoom) m.setView([lat, lon], Math.max(m.getZoom(), zoom));
+    const ll = `${lat.toFixed(5)}, ${lon.toFixed(5)}`, seq = ++rseq;
+    box.querySelector('#mpWhere').textContent = 'Finding what\'s there…';
+    let j = null; try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=17&accept-language=en&lat=${lat}&lon=${lon}`); j = r.ok ? await r.json() : null; } catch (e) {}
+    if (seq !== rseq) return;
+    const g = addressToPlace((j && j.address) || {}), country = knownCountry(g.country);
+    if (!country) { cand = null; box.querySelector('#mpWhere').textContent = j ? 'That spot isn\'t in a country on your list. Try tapping on land.' : 'Couldn\'t look that spot up (offline?). Try again.'; box.querySelector('#mpName').style.display = 'none'; return; }
+    const state = country === 'United States' ? g.state : null, tail = state || (country === 'United States' ? '' : country);
+    const town = g.city ? [g.city, tail].filter(Boolean).join(', ') : country;
+    const spot = j.name && j.name !== g.city ? [j.name, tail].filter(Boolean).join(', ') : null;
+    cand = { city: g.city || null, state, country, latlong: ll, town };
+    box.querySelector('#mpWhere').textContent = (j.display_name || town);
+    const chips = uniq([X().place[town] ? town : null, town, spot].filter(Boolean));
+    box.querySelector('#mpChips').innerHTML = chips.map(c => `<button type="button" class="chip" data-v="${esc(c)}">${esc(c)}${X().place[c] ? ' ✓' : ''}</button>`).join('');
+    box.querySelector('#mpNameIn').value = town;
+    box.querySelector('#mpName').style.display = '';
+  };
+  m.on('click', e => drop(e.latlng.lat, e.latlng.lng));
+  box.querySelector('#mpChips').onclick = e => { const b = e.target.closest('[data-v]'); if (b) box.querySelector('#mpNameIn').value = b.dataset.v; };
+  const find = async () => {
+    const q = box.querySelector('#mpSearch').value.trim(); if (!q) return;
+    const out = box.querySelector('#mpResults'); out.innerHTML = '<div class="pd-note">Searching…</div>';
+    const hits = await nomSearch(q);
+    out.innerHTML = (hits || []).slice(0, 6).map((h, i) => `<div class="pd-item" data-i="${i}"><small>${esc(h.display_name)}</small></div>`).join('') || `<div class="pd-note">${hits === null ? "Couldn't reach the map search." : 'Nothing found.'}</div>`;
+    out.onclick = e => { const t = e.target.closest('[data-i]'); if (!t) return; const h = hits[+t.dataset.i]; out.innerHTML = ''; drop(+h.lat, +h.lon, h.addresstype === 'country' ? 5 : 13); };
+  };
+  box.querySelector('#mpGo').onclick = find;
+  box.querySelector('#mpSearch').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); find(); } };
+  box.querySelector('#mpUse').onclick = () => {
+    const name = box.querySelector('#mpNameIn').value.trim(); if (!cand || !name) return;
+    // a place you already have is used as it is; a new name gets its own pin here, inside its town if you have that town
+    if (!X().place[name]) picked[name] = { place: name, city: cand.city, state: cand.state, country: cand.country, latlong: cand.latlong, parent: name !== cand.town ? cand.town : null };
+    close(); setPlaceValue(inp, name); inp.focus(); hideDrop();
+  };
+  if (!near) box.querySelector('#mpSearch').focus();
+}
 // one save at a time: a double tap on Save used to add the same trip twice
 let saving = false;
 async function submit(fn) {
@@ -779,7 +951,7 @@ function tripForm(id, prefill) {
         const stays = rows.map(s => { if (!s.arrive || !s.leave || s.leave <= s.arrive) throw new Error(`Check the dates for ${s.place}.`); const st = { id: newId(), trip_id: rec.id, place: s.place, arrive: s.arrive, leave: s.leave, cost: s.cost ? Number(s.cost) : null, people: [], confidence: 'Exact' }; overlapCheck(Object.assign({}, st, { people: rec.people })); return st; });
         legs.forEach(l => l.people = []);
         await save('trips', rec); if (legs.length) await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
-        toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id); nextStop(rec.id, { from: homeOn(rec.start_date || S.today), date: rec.start_date || null, to: rec.place || '', first: true, title: 'First stop' });
+        toast('Trip saved'); closeAll(); refresh(); tripDetail(rec.id); nextStop(rec.id, { from: tripHome(rec.id, rec.start_date || S.today), date: rec.start_date || null, to: rec.place || '', first: true, title: 'First stop' });
       } else {
         const before = new Set(tripPeople(id).filter(p => !isGroup(p))), now = new Set(rec.people), add = [...now].filter(p => !before.has(p)), drop = [...before].filter(p => !now.has(p));
         rec.id = id; await save('trips', rec);
@@ -2722,11 +2894,11 @@ const ACTIONS = {
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
     pickFiles(true, files => uploadPhotos(files, { trip_id: id, date: d, place, stay_id: st && st.trip_id === id && st.place === place ? st.id : null, people: [] }).then(() => { refresh(); dayByDay(id); })); },
-  nextStop: a => nextStop(a), backHome: a => { const { last } = tripStops(a); nextStop(a, { to: homeOn(last.date), nights: 0, title: 'Back home' }); },
+  nextStop: a => nextStop(a), backHome: a => { const { last } = tripStops(a); nextStop(a, { to: tripHome(a, last.date), nights: 0, title: 'Back home' }); },
   fillGap: a => { const [id, from, to, d] = a.split('|'); nextStop(id, { from, to, date: d || null, nights: 0, title: 'Fill the gap' }); },
   moveLeg: a => submit(() => moveLeg(a)), dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
   newStay: a => stayForm({ trip: a }), editStay: a => stayForm({ id: a }), newStory: a => storyForm({ trip: a }), editStory: a => storyForm({ id: a }),
-  storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), editPlace: a => placeForm({ id: a }), pinToPlace: a => pinToPlace(a),
+  storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), mapPick: (a, el) => mapPick(a, el), editPlace: a => placeForm({ id: a }), pinToPlace: a => pinToPlace(a),
   newPerson: () => personForm(), newGroup: () => personForm(null, 'group'), editPerson: a => personForm(a),
   addMember: () => submit(async () => {
     const inp = $('#newMemberName'), name = inp.value.trim(); if (!name) return;
