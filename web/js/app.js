@@ -98,7 +98,9 @@ function after(root) { hydrateImages(root); fillStamps(root); root.querySelector
 function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage(); }
 function renderWho() {
   const fam = X().family, sw = X().twoSides ? `<select class="side-pick" data-change="side" title="Which side of the family">${[['1', X().sideNames[1]], ['2', X().sideNames[2]], ['all', 'Everyone']].map(([k, v]) => `<option value="${k}" ${S.side === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : '';
-  $('#whoBar').innerHTML = sw + (fam.length > 1 ? fam.map(p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}<span class="who-n">${esc(String(p.name || '').split(' ')[0])}</span></button>`).join('') : '');
+  const btn = p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}<span class="who-n">${esc(String(p.name || '').split(' ')[0])}</span></button>`;
+  const cl = X().familyClusters || [{ label: '', people: fam }];
+  $('#whoBar').innerHTML = sw + (fam.length > 1 ? cl.length > 1 ? cl.map(c => `<div class="who-fam"><span class="who-fl" title="${esc(c.label)}">${esc(c.label)}</span><div class="who-fp">${c.people.map(btn).join('')}</div></div>`).join('') : fam.map(btn).join('') : '');
   hydrateImages($('#whoBar'));
 }
 

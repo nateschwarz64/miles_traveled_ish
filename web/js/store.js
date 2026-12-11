@@ -197,7 +197,40 @@ export function derive() {
   X.seen = pid => X.onSide(pid) || seen.has(pid);
   X.family = X.allFamily.filter(p => X.onSide(p.id));
   if (!X.family.length) X.family = X.allFamily;
+  X.familyClusters = familyClusters(D, X.family, S.me);
+  X.family = X.familyClusters.flatMap(c => c.people);
   if (!S.focus || !X.person[S.focus]) S.focus = S.me ? S.me.id : null;
+}
+// Family profiles grouped into households, using groups made of family people (Schwarz Family 6,
+// Caleb's Family...). Each person goes in the smallest such group they're in, so Maddie lands with
+// Maddie's Family, not the big family. A household sits right after the bigger family it grew out of,
+// and the family with you in it comes first. Anyone in no family group goes at the end.
+function familyClusters(D, fam, me) {
+  const isFam = new Set(D.people.filter(p => p.kind === 'family').map(p => p.id)), shown = new Set(fam.map(p => p.id));
+  const groups = D.people.filter(g => g.kind === 'group' && (g.members || []).filter(m => isFam.has(m)).length >= 2)
+    .map(g => ({ g, fam: (g.members || []).filter(m => isFam.has(m)) }))
+    .sort((a, b) => a.fam.length - b.fam.length || a.g.name.localeCompare(b.g.name));
+  const home = {};
+  for (const x of groups) x.fam.forEach(m => { if (!home[m]) home[m] = x; });
+  const used = groups.filter(x => x.fam.some(m => home[m] === x));
+  // the smallest bigger family group that shares someone with this one
+  const parent = x => used.filter(y => y !== x && y.fam.length > x.fam.length && x.fam.some(m => y.fam.includes(m))).sort((a, b) => a.fam.length - b.fam.length)[0] || null;
+  const kids = new Map(used.map(x => [x, []])), roots = [];
+  for (const x of used) { const p = parent(x); if (p) kids.get(p).push(x); else roots.push(x); }
+  const sideOf = x => { const sides = x.fam.map(m => (D.people.find(p => p.id === m) || {}).side || '1'); return sides.includes('1') ? 0 : sides.includes('2') ? 1 : 2; };
+  const hasMe = x => !!me && (x.fam.includes(me.id) || kids.get(x).some(hasMe));
+  roots.sort((a, b) => hasMe(b) - hasMe(a) || sideOf(a) - sideOf(b) || a.g.name.localeCompare(b.g.name));
+  const order = [], walk = x => { order.push(x); kids.get(x).sort((a, b) => { const p = parent(a).fam; return p.findIndex(m => a.fam.includes(m)) - p.findIndex(m => b.fam.includes(m)); }).forEach(walk); };
+  roots.forEach(walk);
+  // in a household, whoever is also in the bigger family (Maddie in Maddie's Family) goes first
+  const inParent = (x, m) => { const p = parent(x); return p && p.fam.includes(m) ? 1 : 0; };
+  const byId = Object.fromEntries(fam.map(p => [p.id, p]));
+  const out = order.map(x => ({ id: x.g.id, label: String(x.g.name).replace(/\s*\d+$/, ''), people: x.fam.filter(m => home[m] === x && shown.has(m)).sort((a, b) => inParent(x, b) - inParent(x, a)).map(m => byId[m]) }))
+    .map(c => (me && c.people.some(p => p.id === me.id) ? { ...c, people: [byId[me.id], ...c.people.filter(p => p.id !== me.id)] } : c))
+    .filter(c => c.people.length);
+  const rest = fam.filter(p => !home[p.id]);
+  if (rest.length) out.push({ id: '', label: out.length ? 'Others' : '', people: rest });
+  return out;
 }
 export const sidesOf = p => !p ? ['1'] : p.side === 'both' ? ['1', '2'] : [p.side === '2' ? '2' : '1'];
 function sideNamesSaved(D) { try { return JSON.parse(((D.app_settings || []).find(r => r.key === 'side_names') || {}).value || '{}'); } catch (e) { return {}; } }
