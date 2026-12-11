@@ -5,14 +5,19 @@ import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
-import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind } from './roads.js';
+import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
 import { LAYERS, tileUrl, tileEntry, loadTile, preloadTiles, viewTiles, TILE_SPAN } from './tiles.js';
-// Drives and bus rides get road miles once their road route is known. Miles you typed yourself stay as they are
-// (miles_source 'typed'); a straight-line guess ('estimate', or nothing) is replaced by the road distance ('road').
+// Drives and bus rides always count road miles (trains: rail miles) once their route is known, everywhere miles
+// are added up. That beats a straight-line guess ('estimate') and miles typed by hand ('typed') alike. A typed or
+// estimated number only stands while the route is still being looked up, or when there is no road between the ends
+// (across a sea, a loop that starts and ends in the same town), so a typed "drove around 200 mi" loop keeps its miles.
 let roadBusy = false;
+const roadsOn = () => S.D && (db.kind !== 'local' || window.TRAVEL_TEST_ROADS);
+// look up every drive, bus and train route we don't have yet (once each; the router is asked one a second)
+function queueRoutes() { if (roadsOn()) prefetch(D().legs.map(l => { const [a, b] = legEnds(l); return [l, a, b]; })); }
 async function applyRoadMiles() {
-  if (roadBusy || !S.D || S.dbVersion < 18 || (db.kind === 'local' && !window.TRAVEL_TEST_ROADS)) return;
-  const ups = D().legs.filter(l => routeKind(l) && l.miles_source !== 'typed').map(l => {
+  if (roadBusy || !roadsOn() || S.dbVersion < 18) return;
+  const ups = D().legs.filter(l => routeKind(l)).map(l => {
     const [a, b] = legEnds(l); const m = a && b ? routeMiles(a, b, routeKind(l)) : null;
     return m && (num(l.miles) !== m || l.miles_source !== 'road') ? { id: l.id, trip_id: l.trip_id, mode: l.mode, miles: m, miles_source: 'road' } : null;
   }).filter(Boolean);
@@ -24,10 +29,10 @@ async function applyRoadMiles() {
 onRoutes(() => applyRoadMiles());
 // while drives are still being matched to roads, say so on the map
 onProgress(({ left, saving }) => {
-  const wrap = $('#mapWrap'); if (!wrap) return;
-  let n = $('#roadNote'); if (!n) { n = document.createElement('div'); n.id = 'roadNote'; n.className = 'road-note'; wrap.appendChild(n); }
+  const wrap = $('#mapWrap') || document.body;
+  let n = $('#roadNote'); if (!n || n.parentElement !== wrap) { if (n) n.remove(); n = document.createElement('div'); n.id = 'roadNote'; n.className = 'road-note' + (wrap === document.body ? ' floating' : ''); wrap.appendChild(n); }
   n.classList.toggle('hidden', !left);
-  n.textContent = `Putting drives on roads… ${fmt(left)} left${saving ? '' : ' (not saved yet: run update 11 in Supabase)'}`;
+  n.textContent = `Finding road miles for drives… ${fmt(left)} left${saving ? '' : ' (not saved yet: run update 11 in Supabase)'}`;
 });
 
 const UI = { page: 'home', tripYear: 'All', tripType: 'All', tripWho: 'mine', tripQuery: '', storyQuery: '', storyPerson: '', statsYear: 'All', raceMetric: 'miles' };
@@ -51,7 +56,7 @@ async function boot() {
   }
   $('#loading').style.display = 'none';
   document.body.classList.add('ready');
-  setTimeout(applyRoadMiles, 3000);
+  setTimeout(() => { applyRoadMiles(); queueRoutes(); }, 3000);
   go(location.hash.slice(1) || 'home');
 }
 function setupNeeded() {
@@ -95,7 +100,7 @@ function renderPage() {
   after($('#page-' + UI.page));
 }
 function after(root) { hydrateImages(root); fillStamps(root); root.querySelectorAll('.bar > i[data-w]').forEach(i => onVisible(i, () => i.style.width = i.dataset.w + '%')); }
-function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage(); }
+function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage(); queueRoutes(); }
 function renderWho() {
   const fam = X().family, sw = X().twoSides ? `<select class="side-pick" data-change="side" title="Which side of the family">${[['1', X().sideNames[1]], ['2', X().sideNames[2]], ['all', 'Everyone']].map(([k, v]) => `<option value="${k}" ${S.side === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : '';
   const btn = p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}<span class="who-n">${esc(String(p.name || '').split(' ')[0])}</span></button>`;
@@ -648,7 +653,9 @@ function field(f) {
   else if (f.type === 'textarea') input = `<textarea id="${id}" name="${esc(f.k)}" placeholder="${esc(f.ph || '')}">${esc(v)}</textarea>`;
   else if (f.type === 'check') input = `<label class="check"><input type="checkbox" id="${id}" name="${esc(f.k)}" ${v === true ? 'checked' : ''}> ${esc(f.text || '')}</label>`;
   else input = `<input id="${id}" name="${esc(f.k)}" type="${f.type || 'text'}" value="${esc(v)}" ${f.list ? `list="${f.list}"` : ''} placeholder="${esc(f.ph || '')}" autocomplete="off">`;
-  return `<div><label for="${id}">${esc(f.label)}</label>${input}${f.hint ? `<div class="tiny muted" style="margin-top:3px">${f.hint}</div>` : ''}</div>`;
+  // every place box offers the map, even when its hint says something else
+  const hint = f.list === 'placesList' && !String(f.hint || '').includes('mapPick') ? [f.hint, '<a href="#" data-click="mapPick">📍 Pick it on the map</a>'].filter(Boolean).join(' ') : f.hint;
+  return `<div><label for="${id}">${esc(f.label)}</label>${input}${hint ? `<div class="tiny muted" style="margin-top:3px">${hint}</div>` : ''}</div>`;
 }
 function readForm(root) {
   const out = {};
@@ -864,10 +871,14 @@ document.addEventListener('scroll', e => { if (dropFor && e.target !== placeDrop
 addEventListener('resize', () => placeDropAt());
 
 // Tap the map to pick a place: the town it's in is named for you, or name the exact spot (a campground, a church).
+// A "Map spot (lat, long)" box (data-spot on the link) gets the same map, and the tapped spot goes straight into it.
+const spotLink = '<a href="#" data-click="mapPick" data-spot="1">📍 Pick it on the map</a>';
 function mapPick(_, el) {
-  const inp = el && el.tagName === 'INPUT' ? el : el && (el.closest('div').parentElement || document).querySelector('input[data-place],input[list="placesList"]');
+  const spotMode = !!(el && el.dataset && el.dataset.spot);
+  const inp = el && el.tagName === 'INPUT' ? el : spotMode ? (el.closest('form') || document).querySelector('input[name="latlong"]')
+    : el && (el.closest('div').parentElement || document).querySelector('input[data-place],input[list="placesList"]');
   if (!inp) return;
-  const near = X().ll[inp.value] || (pickedPlace(inp.value) || {}).ll
+  const near = (spotMode && parseLL(inp.value)) || X().ll[inp.value] || (pickedPlace(inp.value) || {}).ll
     || [...(inp.form || document).querySelectorAll('input[data-place],input[list="placesList"]')].map(i => X().ll[i.value]).find(Boolean)
     || X().ll[homeOn(S.today)] || X().ll[homeOn(S.today, S.me && S.me.id)];
   const box = document.createElement('div'); box.className = 'map-pick';
@@ -877,6 +888,7 @@ function mapPick(_, el) {
       <div id="mpName" style="display:none"><label for="mpNameIn">Call it</label><input id="mpNameIn" autocomplete="off"><div id="mpChips" class="mp-chips"></div>
       <button type="button" class="btn" id="mpUse" style="width:100%;margin-top:10px">Use this place</button></div></div></div>`;
   document.body.appendChild(box);
+  if (spotMode) { box.querySelector('label[for="mpNameIn"]').style.display = box.querySelector('#mpNameIn').style.display = box.querySelector('#mpChips').style.display = 'none'; box.querySelector('#mpUse').textContent = 'Use this spot'; }
   const m = L.map(box.querySelector('#mpMap'), { worldCopyJump: true }).setView(near || [30, 0], near ? 10 : 2);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
   setTimeout(() => m.invalidateSize(), 50);
@@ -891,6 +903,7 @@ function mapPick(_, el) {
     let j = null; try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=17&accept-language=en&lat=${lat}&lon=${lon}`); j = r.ok ? await r.json() : null; } catch (e) {}
     if (seq !== rseq) return;
     const g = addressToPlace((j && j.address) || {}), country = knownCountry(g.country);
+    if (spotMode) { cand = { latlong: ll, city: g.city || null, state: country === 'United States' ? g.state : null, country }; box.querySelector('#mpWhere').textContent = (j && j.display_name) || ll; box.querySelector('#mpName').style.display = ''; return; }
     if (!country) { cand = null; box.querySelector('#mpWhere').textContent = j ? 'That spot isn\'t in a country on your list. Try tapping on land.' : 'Couldn\'t look that spot up (offline?). Try again.'; box.querySelector('#mpName').style.display = 'none'; return; }
     const state = country === 'United States' ? g.state : null, tail = state || (country === 'United States' ? '' : country);
     const town = g.city ? [g.city, tail].filter(Boolean).join(', ') : country;
@@ -914,6 +927,13 @@ function mapPick(_, el) {
   box.querySelector('#mpGo').onclick = find;
   box.querySelector('#mpSearch').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); find(); } };
   box.querySelector('#mpUse').onclick = () => {
+    if (spotMode) {
+      if (!cand) return;
+      // a new place's town, state and country fill in from the spot when they're still empty
+      const f = inp.form, set = (k, v) => { const x = f && f.querySelector(`[name="${k}"]`); if (x && v && !x.value) x.value = v; };
+      set('city', cand.city); set('state', cand.state); if (cand.country && f && f.country && [...f.country.options].some(o => o.value === cand.country)) set('country', cand.country);
+      close(); inp.value = cand.latlong; inp.dispatchEvent(new Event('change', { bubbles: true })); return;
+    }
     const name = box.querySelector('#mpNameIn').value.trim(); if (!cand || !name) return;
     // a place you already have is used as it is; a new name gets its own pin here, inside its town if you have that town
     if (!X().place[name]) picked[name] = { place: name, city: cand.city, state: cand.state, country: cand.country, latlong: cand.latlong, parent: name !== cand.town ? cand.town : null };
@@ -1088,17 +1108,22 @@ function legForm({ id, trip, prefill, title } = {}) {
       const a = (mode === 'Flight' && ap(fa)) || X().ll[g('from_place').value], b = (mode === 'Flight' && ap(ta)) || X().ll[g('to_place').value];
       const est = a && b ? Math.round(hav(a, b) * (mode === 'Flight' ? 1 : 1.25)) : 0;
       const kind = routeKind({ mode }), road = kind && a && b ? routeMiles(a, b, kind) : null;
-      body.querySelector('#milesHint').innerHTML = road ? `${kind === 'rail' ? 'Rail' : 'Road'} ${fmt(road)} mi${l.miles_source === 'typed' ? ' · you typed yours' : ''}` : est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
+      if (kind && a && b && road == null) prefetch([[{ mode }, a, b]]);
+      if (road) g('miles').value = road;
+      g('miles').readOnly = !!road;
+      body.querySelector('#milesHint').innerHTML = road ? `${kind === 'rail' ? 'Rail' : 'Road'} miles, from the route on the map` : kind && a && b ? `Estimate for now. Swapped for ${kind === 'rail' ? 'rail' : 'road'} miles once the route is found.` : est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
       const u = body.querySelector('#useEst'); if (u) u.onclick = e => { e.preventDefault(); g('miles').value = est; };
       if (est && !g('miles').value && !id) g('miles').value = est;
+      roadNow = road;
     };
-    let typedMiles = l.miles_source === 'typed';
+    let typedMiles = l.miles_source === 'typed', roadNow = null;
     g('miles').addEventListener('input', () => { typedMiles = !!g('miles').value; });
     f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
       if (rec.mode === 'Flight') { rec.from_airport = airportCode(rec.from_airport); rec.to_airport = airportCode(rec.to_airport); }
       if (S.dbVersion >= 18) rec.miles_source = typedMiles && rec.miles ? 'typed' : (l.miles_source === 'road' && num(rec.miles) === num(l.miles) ? 'road' : 'estimate');
+      if (roadNow && routeKind(rec)) { rec.miles = roadNow; if (S.dbVersion >= 18) rec.miles_source = 'road'; }
       for (const side of ['from', 'to']) { const c = String(rec[side + '_airport'] || '').toUpperCase(), a = X().airport[c]; if (rec.mode === 'Flight' && a && a.place === rec[side + '_place']) await airportPlace(c); }
       rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
       if (!rec.from_place || !rec.to_place) throw new Error('Pick where it started and ended.');
@@ -1187,7 +1212,7 @@ function placeForm({ id, prefill, after: then } = {}) {
   openSheet(id ? 'Edit place' : 'New place', `${datalists()}<form id="placeF">
     <div class="two">${field({ k: 'city', label: 'City or town', value: p.city })}${field({ k: 'state', label: 'US state', value: p.state })}</div>
     ${field({ k: 'country', label: 'Country', type: 'select', options: [''].concat(countries), value: p.country })}
-    ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82', hint: '<a href="#" id="useHere">Use where I am now</a>' })}
+    ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82', hint: `${spotLink} · <a href="#" id="useHere">Use where I am now</a>` })}
     ${field({ k: 'parent', label: 'Inside a town? (optional)', value: p.parent, list: 'placesList', ph: 'For a spot like a church or a house: its town', hint: 'A spot keeps its own pin; its nights and stats count for the town.' })}
     ${id ? '' : field({ k: 'place', label: 'Name (optional)', value: p.place, ph: 'Leave blank for "City, State" or "City, Country"' })}
     <button class="btn" style="width:100%;margin-top:16px">Save place</button></form>
@@ -1201,7 +1226,7 @@ function placeForm({ id, prefill, after: then } = {}) {
     }); };
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
-      if (S.dbVersion >= 19) { if (rec.parent) { if (!X().place[rec.parent]) throw new Error(`"${rec.parent}" isn't one of your places.`); rec.kind = 'spot'; } else rec.kind = 'town'; } else delete rec.parent;
+      if (S.dbVersion >= 19) { if (rec.parent) { rec.parent = await placeFor(rec.parent); if (!rec.parent) throw new Error('Pick the town it\'s in.'); rec.kind = 'spot'; } else rec.kind = 'town'; } else delete rec.parent;
       if (!rec.country) throw new Error('Pick a country.');
       if (rec.latlong && !parseLL(rec.latlong)) throw new Error('The map spot should look like 38.83, -104.82');
       if (rec.country !== 'United States') rec.state = null;
@@ -1434,8 +1459,8 @@ function photoViewer(id) {
         <div class="tiny muted" style="margin:4px 0">Leave these empty and the photo shows everyone who was there that day. Tick people only to say who's in this one.</div>
         <div class="pick" id="photoPick">${uniq(photoDayWho(p).concat(photoTags(p), tripWho(p.trip_id || '')).filter(isPersonId)).map(i => pickChip(i, photoTags(p).includes(i))).join('') || '<span class="tiny muted">No one is on this trip yet.</span>'}</div></details>
       <div class="row" style="margin-top:12px"><button class="btn grow">Save</button><button type="button" class="btn danger" data-click="deletePhoto" data-arg="${esc(id)}">Delete</button></div></form>`,
-    body => body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { const f = e.target, place = f.place.value.trim();
-      if (place && !X().place[place]) throw new Error('Pick a place from the list, or add it under Places first.');
+    body => body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { const f = e.target, place = f.place.value.trim() ? await placeFor(f.place.value.trim()) : '';
+      if (f.place.value.trim() && !place) throw new Error('Pick a place from the list or on the map.');
       const tags = [...f.querySelectorAll('#photoPick input[name=people]:checked')].map(i => i.value);
       const trip_id = f.trip_id.value || null;
       await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null, people: tags, trip_id, stay_id: trip_id === p.trip_id && place === p.place ? p.stay_id || null : null }); closeSheet(); refresh(); }); });
@@ -1601,7 +1626,7 @@ function summitForm({ id, trip, prefill } = {}) {
     <div class="two">${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(), value: x.trip_id })}${field({ k: 'elevation_ft', label: 'Height (ft)', type: 'number', value: x.elevation_ft })}</div>
     ${peoplePicker(x.people)}
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: x.notes, ph: 'Route, weather, how it went' })}
-    <details style="margin-top:8px"><summary class="small muted">Map spot</summary>${field({ k: 'latlong', label: 'Lat, long (filled in for you)', value: x.latlong, ph: '39.3973, -106.1064' })}</details>
+    <details style="margin-top:8px"><summary class="small muted">Map spot</summary>${field({ k: 'latlong', label: 'Lat, long (filled in for you)', value: x.latlong, ph: '39.3973, -106.1064', hint: spotLink })}</details>
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn danger" data-click="deleteSummit" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#summitF'), g = n => f.querySelector(`[name="${n}"]`);
     const sync = () => { const p = findFourteener(g('peak').value); body.querySelector('#peakHint').textContent = p ? `${p.name}: ${fmt(p.ft)} ft, ${p.range}. One of Colorado's 14ers.` : 'Any mountain. Colorado 14ers fill in their height and spot.';
