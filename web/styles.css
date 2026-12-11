@@ -343,3 +343,10 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .mp-map { flex: 1; min-height: 200px; cursor: crosshair; }
 .mp-bottom { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .mp-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; } .mp-chips .chip { border: 0; cursor: pointer; font-size: 13px; padding: 4px 10px; }
+/* the replay's loading bar while the satellite map loads */
+.fly-load { position: absolute; left: 50%; top: 96px; transform: translateX(-50%); z-index: 3; width: min(300px, calc(100% - 32px)); background: rgba(13,16,24,.86); border: 1px solid rgba(255,255,255,.15);
+  border-radius: 12px; padding: 10px 12px; color: #fff; font: 13px var(--mono); text-align: center; display: flex; flex-direction: column; gap: 8px; align-items: center; backdrop-filter: blur(4px); }
+.fly-load span { color: #f3d36b; }
+.fly-load .bar { width: 100%; height: 6px; border-radius: 3px; background: rgba(255,255,255,.15); overflow: hidden; }
+.fly-load .bar i { display: block; height: 100%; width: 0; background: #f3d36b; transition: width .2s; }
+.fly-load .btn { color: #fff; border-color: rgba(255,255,255,.5); }
