@@ -37,7 +37,7 @@ onProgress(({ left, saving }) => {
 
 const UI = { page: 'home', tripYear: 'All', tripType: 'All', tripWho: 'mine', tripQuery: '', storyQuery: '', storyPerson: '', statsYear: 'All', raceMetric: 'miles' };
 const sheetStack = [];
-let map = null, mapLayers = {}, earthDrawn = [], replayState = null;
+let map = null, mapBase = {}, mapLayers = {}, earthDrawn = [], replayState = null;
 const D = () => S.D, X = () => S.X;
 const F = () => person(S.focus);                       // the profile being viewed
 const P0 = id => X().person[id] || { id, name: id, kind: 'person' };
@@ -2510,13 +2510,14 @@ async function playLife(list, start) {
 }
 
 // ------------------------------------------------------------------ MAP
-const mapOpts = { slept: true, routes: true, summits: true, peaksLeft: false, countries: false, states: false, year: 'All', trip: '', earth: {}, panelOpen: innerWidth > 640 };
+const mapOpts = { photos: false, photoApprox: true, photoSat: true, photoYear: 'All', slept: true, routes: true, summits: true, peaksLeft: false, countries: false, states: false, year: 'All', trip: '', earth: {}, panelOpen: innerWidth > 640 };
 function renderMap() {
   const panel = $('#mapPanel'), P = F();
+  if (mapOpts.photos) { mapInit(); renderPhotoPanel(); setTimeout(() => map.invalidateSize(), 60); drawMap(); return; }
   const years = uniq(P.nights.map(n => n.d.slice(0, 4))).sort().reverse();
   const folders = earthFolders();
   panel.className = 'map-panel' + (mapOpts.panelOpen ? '' : ' min');
-  panel.innerHTML = `<div class="row between"><b>Layers</b><button class="icon small" data-click="mapPanel">${mapOpts.panelOpen ? '–' : '☰'}</button></div><div class="body">
+  panel.innerHTML = `<div class="row between">${mapModeSeg()}<button class="icon small" data-click="mapPanel">${mapOpts.panelOpen ? '–' : '☰'}</button></div><div class="body">
     <button class="btn small gold" style="width:100%;margin:6px 0" data-click="replay">▶ Replay ${esc(P0(S.focus).name)}'s travels</button>
     <button class="btn small ghost" style="width:100%;margin:0 0 6px" data-click="lifeReplay">🎬 Slow replay with photos</button>
     <button class="btn small ghost" style="width:100%;margin:0 0 6px" data-click="whereWasI">🕰 Where was I?</button>
@@ -2535,6 +2536,12 @@ function renderMap() {
   panel.querySelectorAll('[data-earth]').forEach(cb => cb.onchange = () => { if (cb.checked) mapOpts.earth[cb.dataset.earth] = true; else delete mapOpts.earth[cb.dataset.earth]; drawEarth(); });
   $('#mapYear').onchange = e => { mapOpts.year = e.target.value; drawMap(true); };
   $('#mapTrip').onchange = e => { mapOpts.trip = e.target.value; drawMap(true); };
+  mapInit();
+  setTimeout(() => map.invalidateSize(), 60);
+  drawMap();
+}
+// the one Leaflet map on the Map page, and its base: street map, or satellite for the photo map
+function mapInit() {
   if (!map) {
     map = L.map('map', { worldCopyJump: true, zoomControl: false }).setView([30, 0], 2);
     L.control.zoom({ position: 'topleft' }).addTo(map);
@@ -2546,10 +2553,10 @@ function renderMap() {
       return b;
     } });
     new FS().addTo(map);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap contributors' }).addTo(map);
+    mapBase.street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap contributors' });
+    map.on('moveend', () => { if (mapOpts.photos) drawPhotoPins(); });
   }
-  setTimeout(() => map.invalidateSize(), 60);
-  drawMap();
+  setMapBase(mapOpts.photos && mapOpts.photoSat ? 'sat' : 'street');
 }
 function toggleMapFullscreen(force) {
   const wrap = $('#mapWrap'), on = force !== undefined ? force : !wrap.classList.contains('fullscreen');
@@ -2568,6 +2575,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#mapWra
 async function drawMap(fit) {
   if (!map) return;
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
+  if (mapOpts.photos) { earthDrawn.forEach(l => map.removeLayer(l)); earthDrawn = []; return drawPhotoMap(fit); }
   const P = F(), inY = d => mapOpts.year === 'All' || String(d || '').slice(0, 4) === mapOpts.year, inT = id => !mapOpts.trip || id === mapOpts.trip;
   const nights = P.nights.filter(n => inY(n.d) && (!mapOpts.trip || n.trip === mapOpts.trip));
   if (mapOpts.countries) {
@@ -2637,8 +2645,94 @@ function drawEarth() {
   }));
 }
 
+// ---- Photo map: only your photos, as little thumbnail pins (no trips, routes or timeline). A photo with GPS from
+// the camera sits where it was taken; one without sits on that night's stay, or its place, and is marked
+// approximate (dashed frame). Pins close together on screen join into one with a count; tap it to zoom in, or to
+// see them all when they share a spot. Tap a single photo to open it. Same "View as" and family side as the rest.
+const mapModeSeg = () => `<div class="seg map-mode">${[[false, 'Travels'], [true, '📸 Photos']].map(([k, v]) => `<button class="${mapOpts.photos === k ? 'on' : ''}" data-click="mapMode" data-arg="${k ? 'photos' : 'travels'}">${v}</button>`).join('')}</div>`;
+function setMapBase(kind) {
+  if (!map) return;
+  if (kind === 'sat' && !mapBase.sat) {
+    const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+    mapBase.sat = L.layerGroup([L.tileLayer(esri + 'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18, maxNativeZoom: 17, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' }),
+      L.tileLayer(esri + 'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18, maxNativeZoom: 17 })]);
+  }
+  ['street', 'sat'].forEach(k => { const l = mapBase[k]; if (!l) return; if (k === kind && !map.hasLayer(l)) l.addTo(map); if (k !== kind && map.hasLayer(l)) map.removeLayer(l); });
+}
+function leavePhotoMap() { if (!mapOpts.photos) return; mapOpts.photos = false; if (UI.page === 'map') renderMap(); }
+// where a photo goes: the camera's spot, else that night's stay, else its place, else the trip's place
+function photoSpot(p) {
+  const ll = parseLL(p.latlong); if (ll) return { ll, exact: true };
+  const st = p.stay_id && D().stays.find(s => s.id === p.stay_id), night = !st && p.trip_id && isDate(p.date) ? nightStay(p.trip_id, p.date) : null;
+  for (const pl of [st && st.place, p.place, night && night.place, (X().trip[p.trip_id] || {}).place]) if (pl && X().ll[pl]) return { ll: X().ll[pl], exact: false, place: pl };
+  return null;
+}
+// the photos the person being viewed can see: from their trips, ones they're tagged in, and (for yourself) loose ones
+function photoMapList() {
+  const P = F(), me = S.me && S.me.id === S.focus;
+  return D().photos.filter(p => P.mine(p.trip_id) || has(p, S.focus) || (!p.trip_id && !(p.people || []).length && me))
+    .map(p => ({ p, at: photoSpot(p) })).filter(x => x.at)
+    .sort((a, b) => String(b.p.taken_at || b.p.date || '').localeCompare(String(a.p.taken_at || a.p.date || '')));
+}
+function renderPhotoPanel() {
+  const panel = $('#mapPanel'), all = photoMapList(), years = uniq(all.map(x => yearOf(x.p.date)).filter(Boolean)).sort().reverse();
+  const exact = all.filter(x => x.at.exact).length, unplaced = D().photos.length - all.length;
+  panel.className = 'map-panel' + (mapOpts.panelOpen ? '' : ' min');
+  panel.innerHTML = `<div class="row between">${mapModeSeg()}<button class="icon small" data-click="mapPanel">${mapOpts.panelOpen ? '–' : '☰'}</button></div><div class="body">
+    <p class="small" style="margin:6px 0">${fmt(all.length)} photo${all.length === 1 ? '' : 's'} on the map: ${fmt(exact)} where the camera says, ${fmt(all.length - exact)} placed by their stay or place <span class="ph-key"></span>.</p>
+    <label><input type="checkbox" data-pm="photoApprox" ${mapOpts.photoApprox ? 'checked' : ''}> Include approximate spots</label>
+    <label><input type="checkbox" data-pm="photoSat" ${mapOpts.photoSat ? 'checked' : ''}> Satellite</label>
+    <select id="photoYear" style="margin-top:6px"><option value="All">All years</option>${years.map(y => `<option ${mapOpts.photoYear === y ? 'selected' : ''}>${y}</option>`).join('')}</select>
+    ${unplaced > 0 ? `<p class="tiny muted" style="margin:8px 0 0">${fmt(unplaced)} other photo${unplaced === 1 ? ' isn\'t' : 's aren\'t'} shown: no spot, stay or place, or from trips ${esc(P0(S.focus).name)} wasn't on.</p>` : ''}</div>`;
+  panel.querySelectorAll('[data-pm]').forEach(cb => cb.onchange = () => { mapOpts[cb.dataset.pm] = cb.checked; if (cb.dataset.pm === 'photoSat') setMapBase(cb.checked ? 'sat' : 'street'); else drawMap(true); });
+  $('#photoYear').onchange = e => { mapOpts.photoYear = e.target.value; drawMap(true); };
+}
+let photoPts = [], photoFitted = false;
+function drawPhotoMap(fit) {
+  photoPts = photoMapList().filter(x => (mapOpts.photoApprox || x.at.exact) && (mapOpts.photoYear === 'All' || yearOf(x.p.date) === mapOpts.photoYear));
+  if ((fit || !photoFitted) && photoPts.length) {
+    const b = L.latLngBounds(photoPts.map(x => x.at.ll)); photoFitted = true;
+    map.fitBounds(b.pad(.1), { maxZoom: 12 });   // fires moveend, which draws the pins
+  }
+  drawPhotoPins();
+  if (!photoPts.length) toast(D().photos.length ? 'No photos to show here yet.' : 'No photos yet. Add some with ＋ → A folder of photos.');
+}
+// join pins that would overlap on screen (about a thumbnail apart), drawing only those in view
+function drawPhotoPins() {
+  if (!map || !mapOpts.photos) return;
+  if (mapLayers.photos) map.removeLayer(mapLayers.photos);
+  const z = map.getZoom(), R = 58, view = map.getBounds().pad(.3), groups = [];
+  for (const x of photoPts) {
+    const pt = map.project(x.at.ll, z);
+    let g = groups.find(g => Math.abs(g.pt.x - pt.x) < R && Math.abs(g.pt.y - pt.y) < R);
+    if (!g) groups.push(g = { pt, list: [] });
+    g.list.push(x);
+  }
+  const lay = L.layerGroup();
+  for (const g of groups) {
+    const ll = map.unproject(g.pt, z); if (!view.contains(ll)) continue;
+    const n = g.list.length, cover = g.list.find(x => x.at.exact) || g.list[0], approx = g.list.every(x => !x.at.exact);
+    const icon = L.divIcon({ className: '', iconSize: [52, 52], iconAnchor: [26, 26],
+      html: `<div class="ph-pin${approx ? ' approx' : ''}${n > 1 ? ' many' : ''}"><img data-path="${esc(cover.p.path)}" alt="">${n > 1 ? `<b>${n > 999 ? '999+' : n}</b>` : ''}</div>` });
+    const m = L.marker(ll, { icon, title: n > 1 ? `${n} photos` : [cover.p.caption, cover.at.place, niceDate(cover.p.date)].filter(Boolean).join(' · ') });
+    m.on('click', () => photoPinTap(g.list));
+    m.addTo(lay);
+  }
+  mapLayers.photos = lay.addTo(map);
+  hydrateImages($('#map'));
+}
+function photoPinTap(list) {
+  if (list.length === 1) return photoViewer(list[0].p.id);
+  const b = L.latLngBounds(list.map(x => x.at.ll)), same = b.getNorthEast().distanceTo(b.getSouthWest()) < 30;
+  if (!same && map.getZoom() < map.getMaxZoom() - 1) return map.flyToBounds(b.pad(.3), { maxZoom: map.getMaxZoom() - 1, duration: .6 });
+  const places = uniq(list.map(x => x.at.place || x.p.place).filter(Boolean));
+  const ps = list.map(x => x.p).sort((a, c) => String(a.taken_at || a.date || '').localeCompare(String(c.taken_at || c.date || '')));
+  openSheet(places.length === 1 ? places[0] : `${list.length} photos here`, `<p class="small muted">${list.length} photos${list.some(x => !x.at.exact) ? ', some placed by their stay rather than the camera' : ''}. Tap one to open it.</p>${photoGrid(ps)}`);
+}
+
 // Replay: every flight and drive in date order, drawn like a time-lapse
 function startReplay() {
+  leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(startReplay, 300); return; }
   stopReplay();
   const P = F(), inY = d => mapOpts.year === 'All' || String(d || '').slice(0, 4) === mapOpts.year;
@@ -2678,6 +2772,7 @@ function startReplay() {
 // "Where was I?": scrub or play through every night since the first one. A glowing pin sits where you slept,
 // a trail shows the last few places, dots light up as you first reach them, and the counters keep score.
 function startWhereWasI() {
+  leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(startWhereWasI, 300); return; }
   stopReplay();
   const P = F(), nights = P.nights.filter(n => X().ll[n.place]);
@@ -2746,6 +2841,7 @@ function startWhereWasI() {
 // them slept in the same place on the same night (away from a shared home) or rode the same leg.
 const familyPicked = new Set();
 function startFamilyPaths() {
+  leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(startFamilyPaths, 300); return; }
   stopReplay();
   const people = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).map(p => ({ p, P: person(p.id) })).filter(x => x.P.legs.length || x.P.stays.length)
@@ -2814,6 +2910,7 @@ function startFamilyPaths() {
 // People who are in the same place, or on the same flight or drive, share one marker. Long quiet
 // stretches between trips are skipped with a short "3 years later" pause.
 function startGroupReplay(ids) {
+  leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(() => startGroupReplay(ids), 300); return; }
   stopReplay();
   ids = ids.filter(id => X().person[id]);
@@ -3118,7 +3215,7 @@ const ACTIONS = {
   addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current || {}).id || null, people: [] }).then(refresh)),
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
-  mapTrip: a => { closeAll(); mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
+  mapTrip: a => { closeAll(); mapOpts.photos = false; mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
   replay: () => { closeAll(); startReplay(); }, lifeReplay: () => { closeAll(); lifeReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, familyPaths: () => { closeAll(); startFamilyPaths(); }, flyover: a => { closeAll(); flyover(a); }, wrapped: a => wrapped(a || S.today.slice(0, 4)),
   deleteTrip: a => { if ((X().legsByTrip.get(a) || []).length || (X().staysByTrip.get(a) || []).length) return toast('Delete or move its flights, drives and stays first.', true); confirmDel('trips', a, 'this trip').then(() => closeAll()); },
   mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
@@ -3139,6 +3236,7 @@ const ACTIONS = {
   tripYear: a => { UI.tripYear = a; renderPage(); }, tripWho: a => { UI.tripWho = a; UI.tripYear = 'All'; renderPage(); }, tripType: a => { UI.tripType = a; renderPage(); }, storyPerson: a => { UI.storyPerson = a; renderPage(); },
   statsYear: a => { UI.statsYear = a; renderPage(); window.scrollTo(0, 0); }, raceMetric: a => { UI.raceMetric = a; renderPage(); }, famMetric: a => { UI.famMetric = a; renderPage(); },
   // only fold the panel: redrawing the map here would wipe out a replay that's playing
+  mapMode: a => { stopReplay(); mapOpts.photos = a === 'photos'; photoFitted = false; renderMap(); },
   mapPanel: (a, el) => { mapOpts.panelOpen = !mapOpts.panelOpen; $('#mapPanel').classList.toggle('min', !mapOpts.panelOpen); if (el) el.textContent = mapOpts.panelOpen ? '–' : '☰'; },
   earthAll: () => { earthFolders().forEach(f => mapOpts.earth[f] = true); renderMap(); }, earthNone: () => { mapOpts.earth = {}; renderMap(); },
   scanPass: () => scanPass(),
