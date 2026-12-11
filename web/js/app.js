@@ -1800,8 +1800,10 @@ function wrapped(year) {
 // short hops, and a postcard for every place you slept. Ends on a summary card.
 async function flyover(id) {
   const t = X().trip[id]; if (!t) return;
-  const legs = orderLegs(X().legsByTrip.get(id) || []).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
-  const stays = (X().staysByTrip.get(id) || []).filter(s => X().ll[s.place]).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
+  // legs with no date can't be placed in time (they'd jump to the very start), so the replay leaves them out,
+  // like the day by day view lists them under "No date yet"
+  const legs = orderLegs((X().legsByTrip.get(id) || []).filter(l => isDate(l.date))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
+  const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && X().ll[s.place]).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
   if (!legs.length && !stays.length) return toast('Add flights, drives or stays to replay this trip.', true);
   // one timeline: on the same day the leg comes before the stay it lands at
   const ev = legs.map(x => ({ kind: 'leg', d: x.l.date || '', ...x })).concat(stays.map(s => ({ kind: 'stay', d: s.arrive, s })))
