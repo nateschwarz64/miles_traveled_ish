@@ -137,7 +137,7 @@ function bars(rows, { onClick, f = fmt, color } = {}) {
   const max = Math.max(...rows.map(r => r[1]));
   return `<div class="list bars">${rows.map(r => `<div class="item ${onClick ? 'tap' : ''}" ${onClick ? `data-click="${esc(onClick)}" data-arg="${esc(r[0])}"` : ''}>
     <div class="t" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r[0])}</div>
-    <div class="bar"><i data-w="${pct(r[1], max)}" ${color ? `style="background:${color}"` : ''}></i></div><div class="s mono" style="text-align:right;min-width:60px">${f(r[1])}</div></div>`).join('')}</div>`;
+    <div class="bar"><i data-w="${pct(r[1], max)}" ${color ? `style="background:${color}"` : ''}></i></div><div class="s mono" style="text-align:right;min-width:60px">${f(r[1], r)}</div></div>`).join('')}</div>`;
 }
 function tripPeople(id) { return uniq(tripWho(id).concat(((X().trip[id] || {}).groups || []), (X().legsByTrip.get(id) || []).concat(X().staysByTrip.get(id) || [], X().summitsByTrip.get(id) || []).flatMap(r => r.people || []))); }
 function tripCard(t) {
@@ -1831,7 +1831,12 @@ function renderStats() {
     <div class="section"><h2>Where you slept</h2><span class="kicker">each square is a night</span></div><div class="card" id="timelineCard">${timeline(P, y === 'All' ? S.today.slice(0, 4) : y)}</div>
     <div class="section"><h3>Nights away, by country</h3><span class="kicker">home not shown</span></div><div class="card">${bars(Y.byCountry.filter(r => r[0] !== P.homeCountry).slice(0, 20), { onClick: 'country', f: v => fmt(v) + ' n' })}</div>
     <div class="section"><h3>Nights away, by US state</h3></div><div class="card">${bars(Y.byState.filter(r => r[0] !== X().stateOf(P.homeNow)).slice(0, 20), { f: v => fmt(v) + ' n' })}</div>
-    <div class="section"><h3>Nights away, by place</h3></div><div class="card">${bars(Y.byPlace.filter(r => !P.homes.some(h => h.place === r[0])).slice(0, 20), { onClick: 'place', f: v => fmt(v) + ' n' })}</div>
+    ${(() => { const mv = mostVisited(P, Y); return `<div class="section"><h2>Most visited places</h2><span class="kicker">home not shown</span></div>
+    <div class="card"><h3>By visits</h3><p class="tiny muted" style="margin:0 0 6px">Each trip there counts once: a night's stay, or a drive, train, boat or hike that got you there. Flight layovers don't count.</p>${bars(mv.byVisits.slice(0, 15), { onClick: 'place', f: (v, r) => r[2] ? `${v}× · ${fmt(r[2])} n` : `${v}× · no nights` })}</div>
+    <div class="card"><h3>By nights</h3>${bars(mv.byNights.slice(0, 15), { onClick: 'place', f: (v, r) => `${fmt(v)} n · ${r[2]}×`, color: 'var(--s2)' })}</div>`; })()}
+    ${(() => { const h = hoursByMode(Y.legs); return h.rows.length ? `<div class="section"><h2>Hours on the move</h2><span class="kicker">${fmt(h.total)} h · ${fmt1(h.total / 24)} days</span></div>
+    <div class="card">${bars(h.rows.map(r => [r.icon + ' ' + r.mode, r.hours, r]), { f: (v, r) => `${r[2].est ? '~' : ''}${fmt(v)} h` })}
+      <p class="tiny muted" style="margin:8px 0 0">${h.rows.filter(r => r.est).length ? '~ = estimated from miles at typical speeds (plane 500 mph + 30 min taxiing, car 50, bus 35, train 40, boat 15, overland 25, hiking 1.5). ' : ''}${h.timed ? `${h.timed} hike${h.timed === 1 ? ' uses' : 's use'} the logged time. ` : ''}${h.noMiles ? `${h.noMiles} leg${h.noMiles === 1 ? '' : 's'} with no miles left out.` : ''}</p></div>` : ''; })()}
     ${y === 'All' ? `
     <div class="section"><h2>Nerd corner</h2><span class="kicker">🤓</span></div>
     <div class="nerd">
@@ -1862,6 +1867,43 @@ function renderStats() {
     const first = firstVisits(P); let c = 0;
     lineChart($('#countryChart'), [{ name: 'Countries', color: 'var(--s2)', points: first.map(([, d]) => [new Date(d + 'T12:00'), ++c]) }], { step: true, height: 180, unit: ' countries' });
   }
+}
+// Places you keep going back to (not any of your homes). A visit = one trip that slept there or got there by
+// ground (car, bus, train, boat, hike); nights and legs with no trip count on their own. Flight arrivals alone are layovers.
+function mostVisited(P, Y) {
+  const homes = new Set(P.homes.map(h => h.place)), m = {};
+  const get = p => m[p] || (m[p] = { visits: new Set(), nights: 0 });
+  let prev = '', run = '';
+  Y.nights.forEach(n => {
+    if (!n.away || n.transit || homes.has(n.place)) { prev = ''; return; }
+    const r = get(n.place); r.nights++;
+    // a night with no trip: consecutive nights at the same place are one visit
+    if (!n.trip && prev !== 'n:' + n.place) run = n.d;
+    r.visits.add(n.trip ? 't:' + n.trip : 'n:' + run);
+    prev = (n.trip ? 't:' : 'n:') + n.place;
+  });
+  Y.legs.filter(l => !isFlight(l) && l.to_place && !homes.has(l.to_place) && X().ll[l.to_place]).forEach(l => get(l.to_place).visits.add(l.trip_id ? 't:' + l.trip_id : 'd:' + (l.date || l.id)));
+  const rows = Object.entries(m).map(([p, r]) => ({ p, v: r.visits.size, n: r.nights }));
+  return {
+    byVisits: rows.slice().sort((a, b) => b.v - a.v || b.n - a.n).map(r => [r.p, r.v, r.n]),
+    byNights: rows.filter(r => r.n).sort((a, b) => b.n - a.n || b.v - a.v).map(r => [r.p, r.n, r.v]),
+  };
+}
+// Hours spent getting places, by how you went. Hikes use the time in their notes ("6 h 24 m") when there is one;
+// everything else is miles at a typical speed, so it's marked estimated.
+const MODE_MPH = { Flight: 500, Car: 50, Bus: 35, Train: 40, Boat: 15, Overland: 25, Hike: 1.5 };
+function hoursByMode(legs) {
+  const m = {}; let timed = 0, noMiles = 0;
+  legs.forEach(l => {
+    const mode = MODE_MPH[l.mode] ? l.mode : 'Car', r = m[mode] || (m[mode] = { mode, hours: 0, est: false, icon: legIcon({ mode }) });
+    const t = l.mode === 'Hike' && /(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?\b(?:\s*(\d+)\s*m)?/i.exec(String(l.notes || ''));
+    if (t) { r.hours += Number(t[1]) + (Number(t[2]) || 0) / 60; timed++; return; }
+    const mi = num(l.miles); if (!mi) { noMiles++; return; }
+    r.hours += mi / MODE_MPH[mode] + (mode === 'Flight' ? 0.5 : 0); r.est = true;
+  });
+  const names = { Flight: 'Plane', Car: 'Car', Bus: 'Bus', Train: 'Train', Boat: 'Boat', Overland: 'Overland', Hike: 'On foot' };
+  const rows = Object.values(m).filter(r => r.hours >= 0.05).map(r => Object.assign(r, { mode: names[r.mode] })).sort((a, b) => b.hours - a.hours);
+  return { rows, total: sum(rows, r => r.hours), timed, noMiles };
 }
 const nerdCard = (big, label, sub) => `<div class="card"><b>${big}</b><div class="t" style="font-weight:600">${label}</div><div class="s">${sub}</div></div>`;
 function firstVisits(P) {
