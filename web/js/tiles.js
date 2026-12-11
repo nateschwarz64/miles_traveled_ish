@@ -7,7 +7,9 @@ const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
 export const LAYERS = [ESRI + 'World_Imagery/MapServer/tile/', ESRI + 'Reference/World_Transportation/MapServer/tile/', ESRI + 'Reference/World_Boundaries_and_Places/MapServer/tile/'];
 export const tileUrl = (base, z, x, y) => `${base}${z}/${y}/${x}`;
 export const MAX_Z = 17;
-const CONCURRENT = 6, TIMEOUT = 15000, MAX_CACHE = 5000;
+// the replay draws up to this many tiles either side of the centre one: enough to fill a wide 4K screen
+export const TILE_SPAN = 12;
+const CONCURRENT = 6, TIMEOUT = 15000, MAX_CACHE = 4000;
 
 const cache = new Map();   // url -> { im, ok, fin, done }
 export const tileEntry = url => cache.get(url);
@@ -18,7 +20,8 @@ export function loadTile(url) {
   e = { im, ok: false, fin: false };
   e.done = new Promise(res => {
     const t = setTimeout(() => { e.fin = true; res(); }, TIMEOUT);
-    im.onload = () => { e.ok = e.fin = true; clearTimeout(t); res(); };
+    // decode it now, off the drawing path: decoding a tile the first time it's drawn is what makes a frame hitch
+    im.onload = () => { const ok = () => { e.ok = e.fin = true; clearTimeout(t); res(); }; im.decode ? im.decode().then(ok, ok) : ok(); };
     im.onerror = () => { e.fin = true; clearTimeout(t); cache.delete(url); res(); };   // gone: a later look may try again
   });
   im.src = url; cache.set(url, e);
@@ -57,10 +60,9 @@ export function viewTiles(lon, lat, scale, W, H) {
   const z = Math.min(MAX_Z, Math.max(0, Math.round(zf))), n = 2 ** z, la = Math.max(-85, Math.min(85, lat)) * Math.PI / 180;
   const fx = (lon + 180) / 360 * n, fy = (1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n;
   const px = Math.max(1, scale * 2 * Math.PI / n * Math.cos(la)), cx = Math.floor(fx), cy = Math.floor(fy);
-  // with half a tile to spare at the edges (the globe stretches a little there); the replay draws at most 4
-  // tiles either side of the centre one
-  const x0 = Math.max(cx - 4, Math.floor(fx - W / 2 / px - .5)), x1 = Math.min(cx + 4, Math.floor(fx + W / 2 / px + .5));
-  const y0 = Math.max(cy - 4, Math.floor(fy - H / 2 / px - .5), 0), y1 = Math.min(cy + 4, Math.floor(fy + H / 2 / px + .5), n - 1);
+  // with half a tile to spare at the edges (the globe stretches a little there), as far as the replay draws
+  const x0 = Math.max(cx - TILE_SPAN, Math.floor(fx - W / 2 / px - .5)), x1 = Math.min(cx + TILE_SPAN, Math.floor(fx + W / 2 / px + .5));
+  const y0 = Math.max(cy - TILE_SPAN, Math.floor(fy - H / 2 / px - .5), 0), y1 = Math.min(cy + TILE_SPAN, Math.floor(fy + H / 2 / px + .5), n - 1);
   const tiles = [];
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) tiles.push([((x % n) + n) % n, y]);
   return { z, tiles };

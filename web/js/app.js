@@ -6,7 +6,7 @@ const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind } from './roads.js';
-import { LAYERS, tileUrl, tileEntry, loadTile, preloadTiles, viewTiles, MAX_Z } from './tiles.js';
+import { LAYERS, tileUrl, tileEntry, loadTile, preloadTiles, viewTiles, TILE_SPAN } from './tiles.js';
 // Drives and bus rides get road miles once their road route is known. Miles you typed yourself stay as they are
 // (miles_source 'typed'); a straight-line guess ('estimate', or nothing) is replaced by the road distance ('road').
 let roadBusy = false;
@@ -2075,7 +2075,25 @@ const flyReduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function flyLeg(x, close, W, H, R) {
   const a = flyLonLat(x.e[0]), b = flyLonLat(x.e[1]), flight = isFlight(x.l), road = flight ? null : groundPoints(x.l, x.e[0], x.e[1]);
   const walk = road && road.length > 2 ? along(road) : null, gi = walk ? k => flyLonLat(walk(k)) : d3.geoInterpolate(a, b), z1 = flyZoomFor(a, b);
-  return { a, b, flight, road, walk, gi, zf: close ? Math.max(z1, (Math.max(W, H) * 6371 / 45) / R) : z1 };
+  const zf = close ? Math.max(z1, (Math.max(W, H) * 6371 / 45) / R) : z1;
+  return { a, b, flight, road, walk, gi, zf, camAt: walk ? flySmooth(walk, road, Math.min(W, H) * .2 * 3958.8 / (R * zf)) : gi };
+}
+// the camera over a drive follows a smoothed road (a rolling average about a fifth of the screen wide), so it
+// glides instead of jerking at every bend; the car still sits on the real road. Exactly on the road at both ends.
+function flySmooth(walk, road, halfMi) {
+  let total = 0; for (let i = 1; i < road.length; i++) total += hav(road[i - 1], road[i]);
+  const N = 400, h = Math.round(halfMi / (total / N || 1)); if (h < 1) return k => flyLonLat(walk(k));
+  const P = d3.range(N + 1).map(i => walk(i / N)), pre = [[0, 0]];
+  P.forEach((p, i) => pre.push([pre[i][0] + p[0], pre[i][1] + p[1]]));
+  const S = P.map((_, i) => { const w = Math.min(h, i, N - i), n = 2 * w + 1; return [(pre[i + w + 1][0] - pre[i - w][0]) / n, (pre[i + w + 1][1] - pre[i - w][1]) / n]; });
+  return k => { const f = Math.max(0, Math.min(1, k)) * N, i = Math.min(N - 1, Math.floor(f)), t = f - i; return [S[i][1] + (S[i + 1][1] - S[i][1]) * t, S[i][0] + (S[i + 1][0] - S[i][0]) * t]; };
+}
+// one smooth camera move from (c0, zoom z0) to (c1, z1), like a map app's "fly to": it pulls back as it travels
+// far and changes zoom evenly (not all at once), so the ground never rushes past. at(k) = [camera, zoom].
+function flyMove(c0, z0, c1, z1, W, R) {
+  const d = d3.geoDistance(c0, c1), gi = d > 1e-12 ? d3.geoInterpolate(c0, c1) : () => c1;
+  const i = d3.interpolateZoom([0, 0, W / (R * z0)], [d, 0, W / (R * z1)]);
+  return { at: k => { const p = i(k); return [gi(d > 1e-12 ? Math.max(0, Math.min(1, p[0] / d)) : 1), W / (R * p[2])]; }, ms: Math.max(600, Math.min(2600, i.duration * .7)) };
 }
 // every satellite tile the replay's camera will look at, in the order it looks at them: it runs the same camera
 // moves as the replay (zoom in to each leg, follow it, pan to each stay, zoom out at the end) without drawing
@@ -2091,21 +2109,21 @@ function flyTiles(id, W, H) {
   };
   // a move from one camera to another: enough steps that the view never jumps more than a quarter screen,
   // plus a stop at every zoom level passed through
-  const move = (path, z0, z1) => {
-    const len = Math.max(1, d3.geoLength({ type: 'LineString', coordinates: d3.range(0, 1.0001, .02).map(path) })) * R * Math.max(z0, z1);
-    const ks = d3.range(0, 1.0001, 1 / Math.min(3000, Math.max(8, Math.ceil(len / lookAt))));
-    if (z0 !== z1) for (let L = 5; L <= MAX_Z + 1; L += .5) { const zoom = 256 * 2 ** L / (2 * Math.PI * R), k = (zoom - z0) / (z1 - z0); if (k > 0 && k < 1) ks.push(k); }
-    ks.sort((p, q) => p - q).forEach(k => see(path(k), z0 + (z1 - z0) * k, z0 !== z1));
+  const follow = (path, zoom) => {
+    const len = Math.max(1, d3.geoLength({ type: 'LineString', coordinates: d3.range(0, 1.0001, .02).map(path) })) * R * zoom;
+    d3.range(0, 1.0001, 1 / Math.min(3000, Math.max(8, Math.ceil(len / lookAt)))).forEach(k => see(path(k), zoom, false));
   };
+  // a fly-to keeps the screen moving at an even pace, so evenly spaced steps see everything it passes over
+  const move = mv => d3.range(0, 1.0001, 1 / 160).forEach(k => { const [c, z] = mv.at(k); see(c, z, true); });
   let cam = flyLonLat((legs[0] || { e: [X().ll[stays[0].place]] }).e[0]), zoom = 1;
   for (const x of ev) {
     if (x.kind === 'leg') {
       const g = flyLeg(x, !reduce && flyFollow(x), W, H, R);
-      if (!reduce) { const ci = d3.geoInterpolate(cam, g.a); move(ci, zoom, g.zf); }
-      zoom = g.zf; move(g.gi, zoom, zoom); cam = g.b;
+      if (!reduce) move(flyMove(cam, zoom, g.a, g.zf, W, R));
+      zoom = g.zf; follow(g.camAt, zoom); cam = g.b;
     } else {
       const c = flyLonLat(X().ll[x.s.place]);
-      if (d3.geoDistance(c, cam) > .001) move(d3.geoInterpolate(cam, c), zoom, zoom);
+      if (d3.geoDistance(c, cam) > .001) move(flyMove(cam, zoom, c, zoom, W, R));
       cam = c;
     }
   }
@@ -2120,7 +2138,7 @@ async function flyover(id, life) {
   box.style.background = 'radial-gradient(120% 90% at 20% 10%, #1f2a44, #0d1018)';
   box.classList.toggle('life', !!life);
   box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="fly-title">${life ? `<span>${esc(life.label())}</span>` : ''}<b>${esc(t.name)}</b><div class="fly-hud"><span id="flyDate">${t.start_date ? niceDate(t.start_date) : ''}</span><span><b id="flyMiles">0</b> mi</span></div></div>
-    <canvas class="fly-canvas"></canvas><div class="fly-elev hidden"></div><div class="fly-card hidden"></div><div class="fly-attr" style="display:none">Imagery © Esri, Maxar, Earthstar Geographics · Towns © OpenStreetMap</div>${life ? life.bar() : ''}`;
+    <canvas class="fly-canvas"></canvas><div class="fly-elev hidden"></div><div class="fly-card hidden"></div><div class="fly-photo hidden"></div><div class="fly-attr" style="display:none">Imagery © Esri, Maxar, Earthstar Geographics · Towns © OpenStreetMap</div>${life ? life.bar() : ''}`;
   const st = life ? life.cur : { stop: false }, ctl = life || { paused: false, speed: 1 };
   if (life) life.wire(box);
   else box.onclick = e => { if (e.target.closest('[data-w=close]')) { st.stop = true; box.classList.add('hidden'); box.onclick = null; } else if (e.target.closest('[data-w=again]')) { st.stop = true; flyover(id); } };
@@ -2145,10 +2163,11 @@ async function flyover(id, life) {
     tilesOn = alpha > 0; if (!tilesOn) return;
     const z = Math.min(17, Math.max(0, Math.round(zf))), n = 2 ** z, lat0 = cam[1] * Math.PI / 180;
     const cx = Math.floor((cam[0] + 180) / 360 * n), cy = Math.floor((1 - Math.log(Math.tan(lat0) + 1 / Math.cos(lat0)) / Math.PI) / 2 * n);
-    const px = scale * 2 * Math.PI / n * Math.cos(lat0), span = Math.min(4, Math.ceil(Math.max(W, H) / 2 / Math.max(px, 1)) + 1);
+    const px = Math.max(1, scale * 2 * Math.PI / n * Math.cos(lat0)), sx = Math.min(TILE_SPAN, Math.ceil(W / 2 / px) + 1), sy = Math.min(TILE_SPAN, Math.ceil(H / 2 / px) + 1);
     const lon = x => x / n * 360 - 180, lat = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
-    ctx.save(); ctx.globalAlpha = alpha;
-    LAYERS.forEach(base => { for (let dy = -span; dy <= span; dy++) for (let dx = -span; dx <= span; dx++) {
+    // dark ground under the photos, so a tile that hasn't come in yet is a dark gap, not a bright yellow one
+    ctx.save(); ctx.globalAlpha = alpha; ctx.beginPath(); path({ type: 'Sphere' }); ctx.fillStyle = '#1d2621'; ctx.fill();
+    LAYERS.forEach(base => { for (let dy = -sy; dy <= sy; dy++) for (let dx = -sx; dx <= sx; dx++) {
       const x = ((cx + dx) % n + n) % n, y = cy + dy; if (y < 0 || y >= n) continue;
       const nw = [lon(cx + dx), lat(y)], se = [lon(cx + dx + 1), lat(y + 1)];
       if (d3.geoDistance(nw, cam) > 1.4 || d3.geoDistance(se, cam) > 1.4) continue;
@@ -2177,9 +2196,12 @@ async function flyover(id, life) {
     proj.rotate([-cam[0], -cam[1]]).scale(R * zoom);
     ctx.clearRect(0, 0, W, H);
     ctx.beginPath(); path({ type: 'Sphere' }); ctx.fillStyle = '#2b5aa8'; ctx.fill();
-    ctx.beginPath(); path(d3.geoGraticule10()); ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = .6; ctx.stroke();
-    if (land) { ctx.beginPath(); path(land); ctx.fillStyle = '#f3d36b'; ctx.fill(); }
-    if (borders) { ctx.beginPath(); path(borders); ctx.strokeStyle = 'rgba(120,90,20,.45)'; ctx.lineWidth = .6; ctx.stroke(); }
+    // once the satellite map has fully faded in it covers the drawn globe, so skip drawing that (smoother frames)
+    if (Math.log2(R * zoom * 2 * Math.PI / 256) < 7) {
+      ctx.beginPath(); path(d3.geoGraticule10()); ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = .6; ctx.stroke();
+      if (land) { ctx.beginPath(); path(land); ctx.fillStyle = '#f3d36b'; ctx.fill(); }
+      if (borders) { ctx.beginPath(); path(borders); ctx.strokeStyle = 'rgba(120,90,20,.45)'; ctx.lineWidth = .6; ctx.stroke(); }
+    }
     drawTiles();
     done.forEach(x => { ctx.beginPath(); path({ type: 'LineString', coordinates: x.pts }); ctx.setLineDash(x.flight ? [5, 4] : []); ctx.strokeStyle = x.flight ? '#ffffff' : '#c8402f'; ctx.lineWidth = 2.2; ctx.stroke(); });
     ctx.setLineDash([]);
@@ -2192,7 +2214,8 @@ async function flyover(id, life) {
   const anim = (ms, f) => new Promise(res => { let el = 0, last = performance.now(); const step = now => { if (st.stop) return res(); if (!ctl.paused) el += Math.max(0, now - last) * ctl.speed; last = now; const k = ms > 0 ? Math.min(1, el / ms) : 1; f(k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2); draw(); if (k < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); });
   const wait = ms => new Promise(res => { let left = ms, last = performance.now(); const tick = () => { if (st.stop) return res(); const now = performance.now(); if (!ctl.paused) left -= (now - last) * ctl.speed; last = now; if (left <= 0) res(); else setTimeout(tick, 50); }; tick(); });
   const attr = box.querySelector('.fly-attr'), elevBox = box.querySelector('.fly-elev');
-  const card = box.querySelector('.fly-card'), hud = k => { $('#flyMiles').textContent = fmt(miles); if (k) $('#flyDate').textContent = niceDate(k); };
+  const card = box.querySelector('.fly-card'), setText = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
+  const hud = k => { setText($('#flyMiles'), fmt(miles)); if (k) setText($('#flyDate'), niceDate(k)); };
   const reduce = flyReduce();
   // photos: each one is shown once, at the stop it belongs to (its night, else its place on that day)
   const trip = (X().photosByTrip.get(id) || []).slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))), used = new Set();
@@ -2223,12 +2246,25 @@ async function flyover(id, life) {
     const head = `<div class="k">${niceDate(d)}</div><b>${esc(String(place || '').split(',')[0])}</b><div class="s">${esc(String(place || '').split(',').slice(1).join(',').trim())}${sub ? ' · ' + esc(sub) : ''}</div>${story ? `<p>${esc(story.title || String(story.body || '').slice(0, 90))}</p>` : ''}`;
     const show = phs.slice(0, 12);
     if (!show.length) { card.innerHTML = head; card.classList.remove('hidden'); return wait(reduce ? 0 : 1700 + (story ? 1200 : 0)); }
-    for (let i = 0; i < show.length && !st.stop; i++) {
-      const ph = show[i];
-      card.innerHTML = `<div class="polaroid">${img(ph.path)}${ph.caption ? `<div>${esc(ph.caption)}</div>` : ''}</div>${head}${show.length > 1 ? `<div class="s">${i + 1} of ${show.length}</div>` : ''}`;
-      hydrateImages(card); card.classList.remove('hidden');
-      await wait(reduce ? 600 : i ? 1800 : 2600);
+    card.classList.add('hidden');
+    const name = String(place || '').split(',')[0], rest = String(place || '').split(',').slice(1).join(',').trim();
+    await photoShow(show, ph => ({ title: name, sub: [rest, niceDate(ph.date || d) + (ph.taken_at ? ' · ' + ph.taken_at.slice(11, 16) : ''), sub].filter(Boolean).join(' · '), story: story ? story.title || String(story.body || '').slice(0, 140) : '' }));
+  };
+  // photos are the centrepiece: each one fills most of the screen over a dimmed map, whole (never cropped), with
+  // where and when underneath, and gets a few seconds to itself. The next ones load while you look at this one.
+  const photoBox = box.querySelector('.fly-photo');
+  const photoShow = async (list, label) => {
+    const pre = document.createElement('div'); pre.hidden = true; pre.innerHTML = list.map(ph => img(ph.path)).join(''); box.appendChild(pre); hydrateImages(pre);
+    for (let i = 0; i < list.length && !st.stop; i++) {
+      const ph = list[i], L = label(ph);
+      photoBox.innerHTML = `<figure>${img(ph.path, '', 'loading="eager" decoding="async"')}<figcaption><b>${esc(L.title)}</b><span>${esc(L.sub)}</span>${ph.caption ? `<p>${esc(ph.caption)}</p>` : ''}${L.story && !i ? `<p class="story">${esc(L.story)}</p>` : ''}${list.length > 1 ? `<i>${i + 1} of ${list.length}</i>` : ''}</figcaption></figure>`;
+      const im = photoBox.querySelector('img'); await hydrateImages(photoBox);
+      // the clock starts once the photo is actually on screen (or after 4 s if it won't load)
+      if (!im.complete) await Promise.race([new Promise(r => { im.onload = im.onerror = r; }), new Promise(r => setTimeout(r, 4000))]);
+      photoBox.classList.remove('hidden'); photoBox.firstElementChild.classList.add('in');
+      await wait(reduce ? 1200 : i ? 3800 : 4800);
     }
+    photoBox.classList.add('hidden'); photoBox.innerHTML = ''; pre.remove();
   };
   // drives followed up close: look up their towns and (for mountain drives) the climb, ahead of time
   const follow = flyFollow, extras = {};
@@ -2264,23 +2300,21 @@ async function flyover(id, life) {
     elevBox.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path d="M0 ${h} ${e.map((v, j) => `L${X0(j).toFixed(1)} ${Y(v).toFixed(1)}`).join(' ')} L${w} ${h} Z" fill="rgba(243,211,107,.25)" stroke="#f3d36b" stroke-width="1.5"/><circle cx="${X0(i)}" cy="${Y(e[i])}" r="3.5" fill="#fff"/></svg><span>${fmt(e[i])} ft</span>`;
     elevBox.classList.remove('hidden');
   };
-  const showLegPhoto = async (x, ph) => {
-    card.innerHTML = `<div class="polaroid">${img(ph.path)}${ph.caption ? `<div>${esc(ph.caption)}</div>` : ''}</div><div class="k">${niceDate(ph.date || x.l.date)}${ph.taken_at ? ' · ' + esc(ph.taken_at.slice(11, 16)) : ''}</div><b>${esc(legName(x.l))}</b>`;
-    hydrateImages(card); card.classList.remove('hidden'); await wait(reduce ? 600 : 2600); card.classList.add('hidden');
-  };
+  const showLegPhoto = (x, ph) => { card.classList.add('hidden'); return photoShow([ph], p => ({ title: legName(x.l), sub: niceDate(p.date || x.l.date) + (p.taken_at ? ' · ' + p.taken_at.slice(11, 16) : '') })); };
   for (const x of ev) {
     if (st.stop) return;
     if (x.kind === 'leg') {
-      const xt = extras[x.l.id], close = !!xt, { a, b, flight, road, walk, gi, zf } = flyLeg(x, close, W, H, R), cam0 = cam, z0 = zoom, ci = d3.geoInterpolate(cam0, a);
+      const xt = extras[x.l.id], close = !!xt, { a, b, flight, road, walk, gi, zf, camAt } = flyLeg(x, close, W, H, R);
       hud(x.l.date); card.classList.add('hidden');
       tileZ = Math.min(17, Math.max(0, Math.round(Math.log2(R * zf * 2 * Math.PI / 256))));
-      if (!reduce) await anim(close ? 1400 : 700, k => { cam = ci(k); zoom = z0 + (zf - z0) * k; });
+      if (!reduce) { const mv = flyMove(cam, zoom, a, zf, W, R); await anim(Math.max(close ? 1400 : 700, mv.ms), k => { [cam, zoom] = mv.at(k); }); }
+      zoom = zf;
       if (xt) await Promise.race([xt.ready, wait(2500)]);
       const line = { flight, pts: [a] }; done.push(line); const m0 = miles;
       const ms = reduce ? 0 : close ? Math.max(4000, Math.min(14000, num(x.l.miles) * 90)) : Math.max(900, Math.min(3600, 500 + Math.sqrt(num(x.l.miles)) * 35));
       plane = { flight, at: a, icon: legEmoji(x.l) };
       const seen = new Set(), stopsOnLeg = (legPhotos[x.l.id] || []).slice();
-      const step = k => { const c = gi(k); cam = c; plane.at = c; line.pts = walk ? walk.upTo(k).map(lonlat) : d3.range(0, k + 1e-9, Math.max(k / 40, .001)).map(gi).concat([c]); miles = m0 + num(x.l.miles) * k; hud();
+      const step = k => { const c = gi(k); cam = camAt(k); plane.at = c; line.pts = walk ? walk.upTo(k).map(lonlat) : d3.range(0, k + 1e-9, Math.max(k / 40, .001)).map(gi).concat([c]); miles = m0 + num(x.l.miles) * k; hud();
         if (xt) { const here = [c[1], c[0]]; xt.towns.forEach(tw => { if (!seen.has(tw.name) && hav(here, tw.ll) < 2) { seen.add(tw.name); popped.push({ name: tw.name, c: tw.c, t0: performance.now() }); } }); if (xt.elev) showElev(xt.elev, k); } };
       // photos taken before you left come first, then each one where it was taken along the way
       while (stopsOnLeg.length && stopsOnLeg[0].k === 0 && !st.stop) await showLegPhoto(x, stopsOnLeg.shift().p);
@@ -2301,7 +2335,7 @@ async function flyover(id, life) {
     } else {
       const s = x.s, c = lonlat(X().ll[s.place]), n = daysBetween(s.arrive, s.leave);
       if (!dots.some(d => d[0] === c[0] && d[1] === c[1])) dots.push(c);
-      if (!reduce && d3.geoDistance(c, cam) > .001) { const ci = d3.geoInterpolate(cam, c); await anim(600, k => { cam = ci(k); }); }
+      if (!reduce && d3.geoDistance(c, cam) > .001) { const mv = flyMove(cam, zoom, c, zoom, W, R); await anim(mv.ms, k => { [cam, zoom] = mv.at(k); }); }
       hud(s.arrive); draw();
       const story = D().stories.find(r => r.stay_id === s.id) || D().stories.find(r => r.trip_id === id && r.place === s.place);
       const phs = stopPhotos(s);
@@ -2310,7 +2344,7 @@ async function flyover(id, life) {
   }
   if (st.stop) return;
   plane = null;
-  if (!reduce) { const b = done.flatMap(l => l.pts).concat(dots); if (b.length) { const ctr = d3.geoCentroid({ type: 'MultiPoint', coordinates: b }), ci = d3.geoInterpolate(cam, ctr), z0 = zoom; await anim(1200, k => { cam = ci(k); zoom = z0 + (1 - z0) * k; }); } }
+  if (!reduce) { const b = done.flatMap(l => l.pts).concat(dots); if (b.length) { const ctr = d3.geoCentroid({ type: 'MultiPoint', coordinates: b }), mv = flyMove(cam, zoom, ctr, 1, W, R); await anim(Math.max(1200, mv.ms), k => { [cam, zoom] = mv.at(k); }); } }
   const nightsN = sum(stays, s => daysBetween(s.arrive, s.leave)), cs = tripCountries(id);
   const stats = `<div class="fly-stats"><div><b>${fmt(miles)}</b><span>miles</span></div><div><b>${fmt(nightsN)}</b><span>nights</span></div><div><b>${cs.length}</b><span>countr${cs.length === 1 ? 'y' : 'ies'}</span></div></div>`;
   if (life) { card.innerHTML = `<div class="k">The whole trip</div><b>${esc(t.name)}</b>${stats}`; card.classList.remove('hidden'); await wait(reduce ? 800 : 3500); return; }
