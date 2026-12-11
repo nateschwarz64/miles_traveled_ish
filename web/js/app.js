@@ -1074,17 +1074,25 @@ function impPick(folder) {
 async function impRead(files) {
   IMP.files.forEach(p => p.url && URL.revokeObjectURL(p.url));
   IMP.stage = 'reading'; IMP.done = 0; IMP.total = files.length; IMP.files = []; impRender();
-  const have = new Set(D().photos.filter(p => p.taken_at).map(p => p.taken_at + '|' + (p.latlong || '')));
+  const have = new Set(D().photos.filter(p => p.taken_at).map(p => p.taken_at + '|' + (p.latlong || ''))), seen = new Set();
   let i = 0;
   const work = async () => { while (i < files.length) { const f = files[i++], ex = await photoExif(f);
-    const latlong = ex.ll ? `${ex.ll[0].toFixed(5)}, ${ex.ll[1].toFixed(5)}` : null, k = ex.taken ? ex.taken + '|' + (latlong || '') : null;
-    const ph = { file: f, name: f.webkitRelativePath || f.name, taken: ex.taken || null, date: ex.taken ? ex.taken.slice(0, 10) : null, ll: ex.ll || null, latlong, skip: false };
-    if (k && have.has(k)) ph.dupe = true; else if (k) have.add(k);
+    // WhatsApp strips the camera's notes, and a date it does leave is when the file was saved: the name's date is the real one
+    const nd = nameDate(f.name), taken = (/-WA\d/i.test(f.name) && nd) || ex.taken || nd || null;
+    const latlong = ex.ll ? `${ex.ll[0].toFixed(5)}, ${ex.ll[1].toFixed(5)}` : null, k = taken ? taken + '|' + (latlong || '') : null;
+    const ph = { file: f, name: f.webkitRelativePath || f.name, taken, date: taken ? taken.slice(0, 10) : null, ll: ex.ll || null, latlong, skip: false };
+    // the same photo twice: matches one already in the app, or one in this folder with the same time, spot and size
+    if (k && (have.has(k) || seen.has(k + '|' + f.size))) ph.dupe = true; else if (k) seen.add(k + '|' + f.size);
     IMP.files.push(ph); IMP.done++; if (IMP.done % 10 === 0) impRender(); } };
   await Promise.all([work(), work(), work(), work()]);
   IMP.files.sort((a, b) => String(a.taken || '~' + a.name) < String(b.taken || '~' + b.name) ? -1 : 1);
   IMP.files.forEach(ph => { ph.trip = impMatch(ph); ph.trip0 = ph.trip; });
   IMP.stage = 'review'; impRender();
+}
+// a date in the file name, like IMG-20190412-WA0003, IMG_20190412_153000, PXL_20190412_..., 2019-04-12 15.30.00
+function nameDate(name) {
+  const m = String(name).match(/(?:^|[^\d])((?:19|20)\d\d)-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])(?:[ _.-]?([01]\d|2[0-3])[.:]?([0-5]\d))?/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4] ? m[4] + ':' + m[5] : '12:00'}` : null;
 }
 const tripEnd = t => isDate(t.end_date) && t.end_date >= t.start_date ? t.end_date : t.start_date;
 function tripSpots(id) {
@@ -1108,7 +1116,7 @@ function impMatch(ph) {
   const home = X().ll[homeOn(ph.date)];
   return ph.ll && home && hav(ph.ll, home) * 1.609 < 60 ? 'home' : 'none';
 }
-const IMP_LABEL = { dupe: ['Already in the app', 'Same camera time and spot as a photo you added before. Left out.'], nodate: ['No date in the file', 'The camera left no date, so these can\'t be sorted. Pick a trip for them or leave them out.'],
+const IMP_LABEL = { dupe: ['Already in the app', 'Same camera time and spot as a photo you added before, or a copy of another photo in this folder. Left out.'], nodate: ['No date in the file', 'The camera left no date, so these can\'t be sorted. Pick a trip for them or leave them out.'],
   home: ['Around home', 'Taken near home on a day with no trip. Added with no trip; they still show on their place.'], none: ['No trip on that day', 'Taken away from home on a day with no trip in the app. Added with no trip, or pick one.'] };
 function impRender(body) {
   const box = (body || document).querySelector('#impBox'); if (!box) return;
