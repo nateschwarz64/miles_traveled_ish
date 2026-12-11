@@ -350,3 +350,18 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .fly-load .bar { width: 100%; height: 6px; border-radius: 3px; background: rgba(255,255,255,.15); overflow: hidden; }
 .fly-load .bar i { display: block; height: 100%; width: 0; background: #f3d36b; transition: width .2s; }
 .fly-load .btn { color: #fff; border-color: rgba(255,255,255,.5); }
+/* replay photos: big, whole, over a dimmed map */
+.fly-photo { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; padding: 72px 24px 24px; background: rgba(8,10,16,.72); pointer-events: none; }
+.fly-photo.hidden { display: none; }
+.fly-photo figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 100%; max-height: 100%; opacity: 0; transform: scale(.97); transition: opacity .45s ease, transform .6s ease; }
+.fly-photo figure.in { opacity: 1; transform: none; }
+.fly-photo img { display: block; max-width: min(92vw, 1600px); max-height: calc(100vh - 230px); width: auto; height: auto; object-fit: contain; border: 6px solid #fffef9; border-radius: 4px; box-shadow: 0 18px 50px rgba(0,0,0,.55); background: #222; }
+.fly-photo figcaption { text-align: center; color: #fff; max-width: min(92vw, 900px); text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+.fly-photo figcaption b { display: block; font: 700 clamp(20px, 2.4vw, 34px)/1.15 var(--serif); }
+.fly-photo figcaption span { display: block; font: 13px var(--mono); color: #f3d36b; margin-top: 4px; letter-spacing: .04em; }
+.fly-photo figcaption p { margin: 8px 0 0; font: clamp(15px, 1.4vw, 19px)/1.35 var(--serif); }
+.fly-photo figcaption p.story { opacity: .85; font-style: italic; }
+.fly-photo figcaption i { display: block; font: 12px var(--mono); opacity: .7; margin-top: 6px; font-style: normal; }
+.wrapped.life .fly-photo { padding-bottom: 96px; }
+.wrapped.life .fly-photo img { max-height: calc(100vh - 310px); }
+@media (prefers-reduced-motion: reduce) { .fly-photo figure { transition: none; } }
