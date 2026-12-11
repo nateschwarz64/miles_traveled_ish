@@ -563,7 +563,7 @@ function nextStop(id, prefill = {}) {
   openSheet(prefill.title || 'Next stop', `${datalists()}<form id="stopF">
     ${field({ k: 'to', label: prefill.first ? 'First place you went' : 'Where to', value: prefill.to || '', list: 'placesList', hint: prefill.first ? `Leaving from ${esc(from || '?')}. You can add more stops after this one. ${placeHint}` : `From ${esc(from || '?')}. ${placeHint}` })}
     <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike', 'Overland'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
-    <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}</div>
+    <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}<div class="tiny muted" id="apHint" style="grid-column:1/-1"></div></div>
     ${field({ k: 'pass', label: 'Overnight', type: 'check', text: "Didn't stay the night (passed through)", value: prefill.nights === 0 })}
     <p class="tiny muted">You'll stay there every night until the next day you travel somewhere else. Coming home adds no nights.</p>
     <button class="btn" style="width:100%;margin-top:16px">Add stop</button></form>`, body => {
@@ -573,12 +573,14 @@ function nextStop(id, prefill = {}) {
       const a = X().ll[from], b = X().ll[g('to').value];
       if (!picked && a && b) g('mode').value = hav(a, b) > 500 ? 'Flight' : 'Car';
       body.querySelector('#apRow').style.display = g('mode').value === 'Flight' ? '' : 'none';
+      body.querySelector('#apHint').textContent = g('mode').value === 'Flight' ? airportHint(g('from_airport').value, g('to_airport').value) : '';
     };
-    g('mode').addEventListener('change', () => { picked = true; sync(); }); g('to').addEventListener('change', sync); sync();
+    g('mode').addEventListener('change', () => { picked = true; sync(); }); g('to').addEventListener('change', sync);
+    ['from_airport', 'to_airport'].forEach(k => { g(k).addEventListener('input', sync); g(k).addEventListener('change', sync); }); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const r = readForm(f), to = await placeFor(r.to); if (!to) throw new Error('Where did you go?');
       if (!r.date) throw new Error('Pick the date you went.');
-      const code = c => c ? c.toUpperCase() : null, fa = r.mode === 'Flight' ? code(r.from_airport) : null, ta = r.mode === 'Flight' ? code(r.to_airport) : null;
+      const fa = r.mode === 'Flight' ? airportCode(r.from_airport) : null, ta = r.mode === 'Flight' ? airportCode(r.to_airport) : null;
       for (const [c, pl] of [[fa, from], [ta, to]]) if (c && !X().airport[c]) await save('airports', { code: c, name: c, place: pl, latlong: (X().place[pl] || {}).latlong || null });
       const ap = c => c && X().airport[c] && parseLL(X().airport[c].latlong), A = ap(fa) || X().ll[from], B = ap(ta) || X().ll[to];
       const leg = { id: newId(), trip_id: id, mode: r.mode, date: r.date, from_place: from, to_place: to, from_airport: fa, to_airport: ta, people: [], date_confidence: 'Exact',
@@ -734,7 +736,12 @@ function pickPlace(name, list) {
   });
 }
 const placeHint = 'Type any town. New ones are found and added for you. <a href="#" data-click="newPlace">+ New place</a>';
-async function submit(fn) { try { await fn(); } catch (err) { toast(err.message, true); } }
+// one save at a time: a double tap on Save used to add the same trip twice
+let saving = false;
+async function submit(fn) {
+  if (saving) return; saving = true;
+  try { await fn(); } catch (err) { toast(err.message, true); } finally { saving = false; }
+}
 function overlapCheck(rec) {
   const clash = D().stays.find(s => s.id !== rec.id && (s.people || []).some(p => (rec.people || []).includes(p)) && s.arrive < rec.leave && rec.arrive < s.leave);
   if (clash) throw new Error(`That overlaps the ${clash.place} stay (${niceDate(clash.arrive)} – ${niceDate(clash.leave)}). Someone can only sleep in one place a night.`);
@@ -810,6 +817,36 @@ function readRow(r) { const o = {}; r.querySelectorAll('[data-k]').forEach(el =>
 const legRowHtml = () => `<div class="leg-row"><select data-k="mode"><option>Flight</option><option>Car</option><option>Train</option><option>Bus</option><option>Boat</option><option>Hike</option></select>
   <input type="date" data-k="date"><input data-k="from" list="airportsList" placeholder="From: airport code or place"><input data-k="to" list="airportsList" placeholder="To"><input type="number" data-k="miles" placeholder="Miles (auto)"><button type="button" class="btn small ghost" data-click="removeRow">Remove</button></div>`;
 const stayRowHtml = () => `<div class="leg-row"><input data-k="place" list="placesList" placeholder="Place" style="grid-column:1/-1"><input type="date" data-k="arrive" title="First night"><input type="date" data-k="leave" title="Morning you left"><input type="number" data-k="cost" placeholder="Cost ($)"><button type="button" class="btn small ghost" data-click="removeRow">Remove</button></div>`;
+// what you typed in an airport box: its code (CUN), or its name or town (Cancun, Cancún International). Returns
+// { code, a } for a known airport, { code, isNew } for a code that isn't on the list yet, or { error } when it can't tell.
+const foldText = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+function findAirport(text) {
+  const t = String(text || '').trim(); if (!t) return { code: null };
+  const up = t.toUpperCase(), ap = X().airport;
+  if (ap[up]) return { code: up, a: ap[up] };
+  const head = up.split(/[\s·:,()–—-]+/)[0]; if (head && head !== up && ap[head]) return { code: head, a: ap[head] };
+  const q = foldText(t), hits = [];
+  if (q.length >= 3) for (const a of D().airports) {
+    if (!a.name || a.name === a.code) continue;
+    const name = foldText(a.name), place = foldText(a.place), city = place.split(',')[0];
+    const score = city === q || name === q ? 3 : name.startsWith(q) || city.startsWith(q) ? 2 : name.includes(q) || place.includes(q) ? 1 : 0;
+    if (score) hits.push({ a, score });
+  }
+  if (hits.length) {
+    const top = Math.max(...hits.map(h => h.score)), best = hits.filter(h => h.score === top);
+    const pick = best.length === 1 ? best[0] : null;
+    if (pick) return { code: String(pick.a.code).toUpperCase(), a: pick.a };
+    return { error: `Which airport is "${t}"? ${best.slice(0, 5).map(h => `${h.a.code} (${h.a.name})`).join(', ')}${best.length > 5 ? '…' : ''}. Type its code.` };
+  }
+  if (/^[A-Z0-9]{3,4}$/.test(up)) return { code: up, isNew: true };
+  return { error: `Couldn't find an airport called "${t}". Type its 3-letter code (like CUN).` };
+}
+function airportHint(...vals) {
+  return vals.map(v => { const t = String(v || '').trim(); if (!t) return ''; const r = findAirport(t);
+    return r.error ? (t.length >= 3 ? r.error : '') : r.isNew ? `${r.code} is new and will be added to your airports.` : r.code !== t.toUpperCase() ? `${t} → ${r.code}, ${r.a.name}` : '';
+  }).filter(Boolean).join(' ');
+}
+const airportCode = v => { const r = findAirport(v); if (r.error) throw new Error(r.error); return r.code; };
 // the airport list holds thousands of airports; an airport's town joins your places the first time you fly there
 async function airportPlace(code) {
   const a = X().airport[code]; if (!a || !a.place || X().place[a.place]) return;
@@ -818,7 +855,7 @@ async function airportPlace(code) {
   await save('places', { place: a.place, city, state: country === 'United States' ? rest : null, country, latlong: a.latlong || null });
 }
 function endpoint(v, mode) {
-  const code = String(v || '').toUpperCase(), a = X().airport[code];
+  const code = X().place[v] ? '' : findAirport(v).code, a = code && X().airport[code];
   if (mode === 'Flight' && a) return { code, place: a.place, ll: parseLL(a.latlong) || X().ll[a.place] };
   if (X().place[v]) return { code: '', place: v, ll: X().ll[v] };
   return null;
@@ -855,11 +892,11 @@ function legForm({ id, trip, prefill, title } = {}) {
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn danger" data-click="deleteLeg" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#legF'), g = n => f.querySelector(`[name="${n}"]`);
     const sync = () => {
-      const mode = g('mode').value, fa = g('from_airport').value.toUpperCase(), ta = g('to_airport').value.toUpperCase();
+      const mode = g('mode').value, fa = findAirport(g('from_airport').value).code || '', ta = findAirport(g('to_airport').value).code || '';
       body.querySelector('#flightBits').style.display = mode === 'Flight' ? '' : 'none';
       if (mode === 'Flight') {
         [['from', fa], ['to', ta]].forEach(([side, c]) => { const a = X().airport[c]; if (a && !g(side + '_place').value) g(side + '_place').value = a.place || ''; });
-        body.querySelector('#apHint').textContent = [fa, ta].filter(c => c.length === 3 && !X().airport[c]).map(c => `${c} is new and will be added to your airports.`).join(' ');
+        body.querySelector('#apHint').textContent = airportHint(g('from_airport').value, g('to_airport').value);
       }
       const ap = c => X().airport[c] && parseLL(X().airport[c].latlong);
       const a = (mode === 'Flight' && ap(fa)) || X().ll[g('from_place').value], b = (mode === 'Flight' && ap(ta)) || X().ll[g('to_place').value];
@@ -874,6 +911,7 @@ function legForm({ id, trip, prefill, title } = {}) {
     f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
+      if (rec.mode === 'Flight') { rec.from_airport = airportCode(rec.from_airport); rec.to_airport = airportCode(rec.to_airport); }
       if (S.dbVersion >= 18) rec.miles_source = typedMiles && rec.miles ? 'typed' : (l.miles_source === 'road' && num(rec.miles) === num(l.miles) ? 'road' : 'estimate');
       for (const side of ['from', 'to']) { const c = String(rec[side + '_airport'] || '').toUpperCase(), a = X().airport[c]; if (rec.mode === 'Flight' && a && a.place === rec[side + '_place']) await airportPlace(c); }
       rec.from_place = await placeFor(rec.from_place); rec.to_place = await placeFor(rec.to_place);
