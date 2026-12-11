@@ -323,3 +323,8 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .life-ctl .life-pick { flex: 1; min-width: 0; }
 .wrapped.life.paused .fly-canvas { filter: brightness(.75); }
 @media (max-width: 640px) { .wrapped.life .fly-elev { bottom: auto; top: 86px; } }
+/* Add a photo folder */
+.imp-pile select { width: 100%; }
+.imp-thumbs { display: grid; gap: 4px; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); margin-top: 6px; }
+.imp-thumbs img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; cursor: pointer; background: var(--line); }
+.imp-thumbs img.off { opacity: .25; filter: grayscale(1); }

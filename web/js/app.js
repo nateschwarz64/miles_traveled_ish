@@ -1060,6 +1060,128 @@ function pickFiles(multiple, cb, accept = 'image/*') {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = accept; inp.multiple = multiple;
   inp.onchange = () => inp.files.length && submit(() => cb(inp.files)); inp.click();
 }
+// ---- Add a photo folder: hundreds of photos at once. Each photo's own date and GPS (from the camera) pick its trip,
+// day and place; you look over the piles, move or leave out any, then they upload a few at a time.
+// Photos already in the app (same camera time and spot) are left out, so a folder can be added again safely.
+const IMP = { files: [] };
+const PHOTO_EXT = /\.(jpe?g|png|webp|heic|heif|gif)$/i;
+function photoFolder() { IMP.stage = 'pick'; openSheet('Add a photo folder', '<div id="impBox"></div>', impRender); }
+function impPick(folder) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true; inp.accept = 'image/*';
+  if (folder) inp.webkitdirectory = true;
+  inp.onchange = () => { const fs = [...inp.files].filter(f => PHOTO_EXT.test(f.name) || /^image\//.test(f.type)); if (fs.length) impRead(fs); else toast('No photos in that folder.', true); };
+  inp.click();
+}
+async function impRead(files) {
+  IMP.files.forEach(p => p.url && URL.revokeObjectURL(p.url));
+  IMP.stage = 'reading'; IMP.done = 0; IMP.total = files.length; IMP.files = []; impRender();
+  const have = new Set(D().photos.filter(p => p.taken_at).map(p => p.taken_at + '|' + (p.latlong || ''))), seen = new Set();
+  let i = 0;
+  const work = async () => { while (i < files.length) { const f = files[i++], ex = await photoExif(f);
+    // WhatsApp strips the camera's notes, and a date it does leave is when the file was saved: the name's date is the real one
+    const nd = nameDate(f.name), taken = (/-WA\d/i.test(f.name) && nd) || ex.taken || nd || null;
+    const latlong = ex.ll ? `${ex.ll[0].toFixed(5)}, ${ex.ll[1].toFixed(5)}` : null, k = taken ? taken + '|' + (latlong || '') : null;
+    const ph = { file: f, name: f.webkitRelativePath || f.name, taken, date: taken ? taken.slice(0, 10) : null, ll: ex.ll || null, latlong, skip: false };
+    // the same photo twice: matches one already in the app, or one in this folder with the same time, spot and size
+    if (k && (have.has(k) || seen.has(k + '|' + f.size))) ph.dupe = true; else if (k) seen.add(k + '|' + f.size);
+    IMP.files.push(ph); IMP.done++; if (IMP.done % 10 === 0) impRender(); } };
+  await Promise.all([work(), work(), work(), work()]);
+  IMP.files.sort((a, b) => String(a.taken || '~' + a.name) < String(b.taken || '~' + b.name) ? -1 : 1);
+  IMP.files.forEach(ph => { ph.trip = impMatch(ph); ph.trip0 = ph.trip; });
+  IMP.stage = 'review'; impRender();
+}
+// a date in the file name, like IMG-20190412-WA0003, IMG_20190412_153000, PXL_20190412_..., 2019-04-12 15.30.00
+function nameDate(name) {
+  const m = String(name).match(/(?:^|[^\d])((?:19|20)\d\d)-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])(?:[ _.-]?([01]\d|2[0-3])[.:]?([0-5]\d))?/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4] ? m[4] + ':' + m[5] : '12:00'}` : null;
+}
+const tripEnd = t => isDate(t.end_date) && t.end_date >= t.start_date ? t.end_date : t.start_date;
+function tripSpots(id) {
+  const t = X().trip[id] || {};
+  return uniq((X().staysByTrip.get(id) || []).map(s => s.place).concat((X().legsByTrip.get(id) || []).flatMap(l => [l.from_place, l.to_place]), [t.place])).filter(p => X().ll[p]);
+}
+// which trip a photo belongs to: one that covers its day (or the day either side, for time zones), nearest to where
+// it was taken if the camera knew; if none, 'home' (taken near home) or 'none'. Photos with no date: 'nodate'.
+function impMatch(ph) {
+  if (ph.dupe) return 'dupe';
+  if (!ph.date) return 'nodate';
+  const trips = F().allTrips.filter(t => isDate(t.start_date) && t.status !== 'Planned');
+  const km = id => { const s = tripSpots(id); return ph.ll && s.length ? Math.min(...s.map(p => hav(ph.ll, X().ll[p]) * 1.609)) : 500; };
+  for (const slack of [0, 1]) {
+    const c = trips.filter(t => t.start_date <= addDays(ph.date, slack) && tripEnd(t) >= addDays(ph.date, -slack))
+      .map(t => ({ t, km: km(t.id), len: daysBetween(t.start_date, tripEnd(t)) }))
+      .filter(x => slack === 0 || x.km < 300)
+      .sort((a, b) => a.km - b.km || a.len - b.len);
+    if (c.length) return c[0].t.id;
+  }
+  const home = X().ll[homeOn(ph.date)];
+  return ph.ll && home && hav(ph.ll, home) * 1.609 < 60 ? 'home' : 'none';
+}
+const IMP_LABEL = { dupe: ['Already in the app', 'Same camera time and spot as a photo you added before, or a copy of another photo in this folder. Left out.'], nodate: ['No date in the file', 'The camera left no date, so these can\'t be sorted. Pick a trip for them or leave them out.'],
+  home: ['Around home', 'Taken near home on a day with no trip. Added with no trip; they still show on their place.'], none: ['No trip on that day', 'Taken away from home on a day with no trip in the app. Added with no trip, or pick one.'] };
+function impRender(body) {
+  const box = (body || document).querySelector('#impBox'); if (!box) return;
+  if (IMP.stage === 'pick') {
+    box.innerHTML = `<p class="small">Pick the folder (or select all the photos in it). Each photo's date and GPS from the camera put it in the right trip, day and place. You check the piles before anything uploads.</p>
+      <div class="row wrap" style="gap:8px"><button class="btn" id="impFolder">Pick a folder</button><button class="btn ghost" id="impFiles">Pick photos</button></div>
+      <p class="tiny muted" style="margin-top:10px">Photos are shrunk to about 1800 px before upload and kept in your private photo storage. Photos already in the app are skipped, so it's safe to add the same folder twice.</p>`;
+    box.querySelector('#impFolder').onclick = () => impPick(true); box.querySelector('#impFiles').onclick = () => impPick(false);
+    return;
+  }
+  if (IMP.stage === 'reading' || IMP.stage === 'uploading') {
+    const what = IMP.stage === 'reading' ? 'Reading dates and places' : 'Uploading';
+    box.innerHTML = `<p><b>${what}… ${IMP.done} of ${IMP.total}</b></p><div class="bar"><i style="width:${pct(IMP.done, IMP.total)}%"></i></div>${IMP.stage === 'uploading' ? '<p class="tiny muted">Keep this page open until it finishes.</p>' : ''}`;
+    return;
+  }
+  if (IMP.stage === 'finished') {
+    box.innerHTML = `<p><b>${IMP.added} photo${IMP.added === 1 ? '' : 's'} added.</b></p>${IMP.failed.length ? `<p class="small">${IMP.failed.length} couldn't be read by this browser (often iPhone HEIC files outside Safari): ${esc(IMP.failed.slice(0, 8).join(', '))}${IMP.failed.length > 8 ? '…' : ''}. Try them again in Safari, or save them as JPEG.</p>` : ''}
+      <button class="btn" id="impAgain">Add another folder</button>`;
+    box.querySelector('#impAgain').onclick = () => { IMP.stage = 'pick'; impRender(); };
+    return;
+  }
+  // review: one pile per trip, in date order, then the piles with no trip
+  const piles = groupBy(IMP.files, ph => ph.trip0), opts = tripOptions(true);
+  const order = [...piles.keys()].sort((a, b) => { const r = k => IMP_LABEL[k] ? 'z' + Object.keys(IMP_LABEL).indexOf(k) : (X().trip[k] || {}).start_date || ''; return r(a) < r(b) ? -1 : 1; });
+  const thumb = (ph, i) => { if (!ph.url) ph.url = URL.createObjectURL(ph.file); return `<img src="${ph.url}" loading="lazy" data-i="${i}" title="${esc(ph.name)}${ph.taken ? ' · ' + esc(ph.taken.replace('T', ' ')) : ''}" class="${ph.skip ? 'off' : ''}">`; };
+  const n = IMP.files.filter(ph => !ph.skip && ph.trip !== 'dupe').length;
+  box.innerHTML = `<p class="small">${IMP.files.length} photos, ${(c => c === 1 ? '1 trip' : c + ' trips')(order.filter(k => !IMP_LABEL[k]).length)}. Change a pile's trip if it's wrong. Open a pile and tap a photo to leave it out.</p>
+    ${order.map(k => { const list = piles.get(k), t = X().trip[k], lab = IMP_LABEL[k], cur = list[0].trip;
+      const v0 = list.every(p => p.skip) ? 'skip' : X().trip[cur] ? cur : '';
+      const sel = k === 'dupe' ? '' : `<select data-pile="${esc(k)}" style="margin-top:6px">${[['', k === 'home' ? 'Around home (no trip)' : 'No trip']].concat(opts.filter(o => o[0]), [['skip', 'Leave these out']]).map(([v, l]) => `<option value="${esc(v)}" ${v === v0 ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+      const idx = list.map(ph => IMP.files.indexOf(ph));
+      return `<div class="card imp-pile"><div class="row between"><b>${t ? esc(t.name) : lab[0]}</b><span class="small muted">${list.length} photo${list.length === 1 ? '' : 's'}</span></div>
+        <div class="tiny muted">${t ? `${niceDate(t.start_date)} – ${niceDate(tripEnd(t))}` : lab[1]}</div>${sel}
+        <details ${list.length <= 6 ? 'open' : ''}><summary class="small">${list.length <= 6 ? 'Photos' : 'See all'}</summary><div class="imp-thumbs">${list.map((ph, j) => thumb(ph, idx[j])).join('')}</div></details></div>`; }).join('')}
+    <button class="btn" id="impGo" style="width:100%;margin-top:10px" ${n ? '' : 'disabled'}>Upload ${n} photo${n === 1 ? '' : 's'}</button>`;
+  box.querySelectorAll('select[data-pile]').forEach(s => s.onchange = () => {
+    piles.get(s.dataset.pile).forEach(ph => { if (s.value === 'skip') ph.skip = true; else { ph.skip = false; ph.trip = s.value || (X().trip[ph.trip0] ? 'none' : ph.trip0); } });
+    impRender(); });
+  box.querySelectorAll('.imp-thumbs img').forEach(im => im.onclick = () => { const ph = IMP.files[+im.dataset.i]; if (ph.trip === 'dupe') return; ph.skip = !ph.skip; im.classList.toggle('off', ph.skip); const m = IMP.files.filter(p => !p.skip && p.trip !== 'dupe').length; const b = box.querySelector('#impGo'); b.textContent = `Upload ${m} photo${m === 1 ? '' : 's'}`; b.disabled = !m; });
+  box.querySelector('#impGo').onclick = () => submit(impUpload);
+}
+// the photo's record: its trip, the night's stay there (if the camera spot agrees), and the nearest of your places
+function impRecord(ph, id, path) {
+  const tid = X().trip[ph.trip] ? ph.trip : null;
+  const stays = tid && ph.date ? (X().staysByTrip.get(tid) || []).filter(s => s.arrive <= ph.date && ph.date <= s.leave)
+    .sort((a, b) => (a.leave === ph.date) - (b.leave === ph.date) || (ph.ll && X().ll[a.place] && X().ll[b.place] ? hav(ph.ll, X().ll[a.place]) - hav(ph.ll, X().ll[b.place]) : 0)) : [];
+  const place = ph.ll ? nearestPlace(ph.ll) : stays[0] ? stays[0].place : null;
+  const st = stays.find(s => s.place === place);
+  const rec = { id, path, date: ph.date, trip_id: tid, stay_id: st ? st.id : null, place, people: [] };
+  if (S.dbVersion >= 28) { rec.taken_at = ph.taken; rec.latlong = ph.latlong; }
+  return rec;
+}
+async function impUpload() {
+  const todo = IMP.files.filter(ph => !ph.skip && ph.trip !== 'dupe');
+  IMP.stage = 'uploading'; IMP.done = 0; IMP.total = todo.length; IMP.added = 0; IMP.failed = []; impRender();
+  let i = 0, batch = [];
+  const flush = async () => { if (!batch.length) return; const rows = batch; batch = []; await saveMany('photos', rows); IMP.added += rows.length; };
+  const work = async () => { while (i < todo.length) { const ph = todo[i++];
+    try { const blob = await shrink(ph.file), id = newId(), path = await db.upload(`photos/${X().trip[ph.trip] ? ph.trip : 'misc'}/${id}.jpg`, blob);
+      batch.push(impRecord(ph, id, path)); if (batch.length >= 20) await flush();
+    } catch (err) { if (/read/i.test(err.message)) IMP.failed.push(ph.name); else throw err; }
+    IMP.done++; impRender(); } };
+  try { await Promise.all([work(), work(), work()]); } finally { await flush(); IMP.files.forEach(p => p.url && URL.revokeObjectURL(p.url)); IMP.files = []; IMP.stage = 'finished'; refresh(); }
+}
 // Who's in a photo: the people you pointed out, if any; otherwise whoever was on the trip that day
 // (their night or travel that day, else the whole trip). Photos never need tagging one by one.
 const isPersonId = id => X().person[id] && P0(id).kind !== 'group';
@@ -1077,7 +1199,7 @@ function photoViewer(id) {
   const t = X().trip[p.trip_id];
   openSheet(p.caption || 'Photo', `${img(p.path, '', 'style="width:100%;border-radius:12px"')}<p class="small muted">${niceDate(p.date)}${t ? ' · ' + esc(t.name) : ''}${p.place ? ' · ' + esc(p.place) : ''}</p>
     ${photoWho(p).length ? `<div class="row" style="gap:6px;margin:4px 0 8px">${faces(photoWho(p), 26)}<span class="small muted">${photoTags(p).length ? 'In this photo: ' : 'There that day: '}${esc(photoWho(p).map(i => P0(i).name).join(', '))}</span></div>` : ''}
-    <form id="capF">${datalists()}${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="two">${field({ k: 'place', label: 'Where', value: p.place, list: 'placesList' })}${field({ k: 'date', label: 'Day', type: 'date', value: p.date })}</div>
+    <form id="capF">${datalists()}${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="two">${field({ k: 'place', label: 'Where', value: p.place, list: 'placesList' })}${field({ k: 'date', label: 'Day', type: 'date', value: p.date })}</div>${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(true), value: p.trip_id || '' })}
       <details style="margin-top:10px" ${photoTags(p).length ? 'open' : ''}><summary class="small">Point someone out <span class="muted">(optional)</span></summary>
         <div class="tiny muted" style="margin:4px 0">Leave these empty and the photo shows everyone who was there that day. Tick people only to say who's in this one.</div>
         <div class="pick" id="photoPick">${uniq(photoDayWho(p).concat(photoTags(p), tripWho(p.trip_id || '')).filter(isPersonId)).map(i => pickChip(i, photoTags(p).includes(i))).join('') || '<span class="tiny muted">No one is on this trip yet.</span>'}</div></details>
@@ -1085,7 +1207,8 @@ function photoViewer(id) {
     body => body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { const f = e.target, place = f.place.value.trim();
       if (place && !X().place[place]) throw new Error('Pick a place from the list, or add it under Places first.');
       const tags = [...f.querySelectorAll('#photoPick input[name=people]:checked')].map(i => i.value);
-      await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null, people: tags }); closeSheet(); refresh(); }); });
+      const trip_id = f.trip_id.value || null;
+      await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null, people: tags, trip_id, stay_id: trip_id === p.trip_id && place === p.place ? p.stay_id || null : null }); closeSheet(); refresh(); }); });
 }
 
 // ------------------------------------------------------------------ I'm here
@@ -2541,7 +2664,7 @@ function pinToPlace(id) {
 // ------------------------------------------------------------------ add menu & actions
 function addMenu() {
   const cur = F().current;
-  openSheet('Add', `<div class="list">${[['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next stop on ' + cur.name, 'Where you went next, and how', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add its places one stop at a time'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place']]
+  openSheet('Add', `<div class="list">${[['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next stop on ' + cur.name, 'Where you went next, and how', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add its places one stop at a time'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place'], ['photoFolder', '🖼', 'A folder of photos', 'Hundreds at once, sorted into trips by date and GPS']]
     .map(([c, e, t, s, a]) => `<div class="item tap" data-click="${c}" ${a ? `data-arg="${esc(a)}"` : ''} data-fresh="1"><span style="font-size:24px;width:34px;text-align:center">${e}</span><div class="grow"><div class="t">${esc(t)}</div><div class="s">${s}</div></div></div>`).join('')}</div>
     <div class="row wrap small" style="gap:12px;margin-top:12px">${cur ? '<a href="#" data-click="newTrip" data-fresh="1">+ Another trip</a>' : ''}<a href="#" data-click="newSummit" data-fresh="1">+ Summit</a><a href="#" data-click="newLeg" data-fresh="1">+ Flight or drive</a><a href="#" data-click="newStay" data-fresh="1">+ Night</a><a href="#" data-click="newPerson" data-fresh="1">+ Person</a><a href="#" data-click="newPlace" data-fresh="1">+ Place</a></div>`);
 }
@@ -2556,7 +2679,7 @@ const ACTIONS = {
   saveSides: () => submit(async () => { const f = readForm($('#sidesF')); await save('app_settings', { key: 'side_names', value: JSON.stringify({ 1: f.s1 || 'Side 1', 2: f.s2 || 'Side 2' }) }); toast('Saved'); refresh(); }),
   go: a => { closeAll(); go(a); }, focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
-  more: () => moreSheet(), addMenu: () => addMenu(), imHere: () => { closeAll(); imHere(); },
+  more: () => moreSheet(), addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
