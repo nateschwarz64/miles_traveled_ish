@@ -301,3 +301,8 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 @media (max-width: 640px) { .fly-elev { bottom: auto; top: 86px; } }
 .pick-place { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .pick-place .card { width: min(420px, 100%); max-height: 80vh; overflow: auto; }
+/* Add a photo folder */
+.imp-pile select { width: 100%; }
+.imp-thumbs { display: grid; gap: 4px; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); margin-top: 6px; }
+.imp-thumbs img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; cursor: pointer; background: var(--line); }
+.imp-thumbs img.off { opacity: .25; filter: grayscale(1); }
