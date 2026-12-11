@@ -6,6 +6,7 @@ const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, isRoad } from './roads.js';
+import { LAYERS, tileUrl, tileEntry, loadTile, preloadTiles, viewTiles, MAX_Z } from './tiles.js';
 // Drives and bus rides get road miles once their road route is known. Miles you typed yourself stay as they are
 // (miles_source 'typed'); a straight-line guess ('estimate', or nothing) is replaced by the road distance ('road').
 let roadBusy = false;
@@ -2011,16 +2012,91 @@ function wrapped(year) {
 // short hops, and a postcard for every place you slept. Ends on a summary card.
 // With `life` (the whole-life replay) it plays one trip of many: the life controls stay on screen, pause and
 // speed apply, and instead of the end buttons it shows the trip's totals for a moment and returns.
-async function flyover(id, life) {
-  const t = X().trip[id]; if (!t) return;
+// the loading bar over the replay while its satellite tiles load. Resolves once they're all in (or the first
+// ~1,800 for a very long trip; the rest keep loading in order as it plays), when "Start now" is tapped, or on close.
+// It only shows up if loading takes more than a moment.
+const FLY_WAIT_MAX = 1800;
+function flyLoad(box, job, st) {
+  const goal = Math.min(job.total, FLY_WAIT_MAX);
+  if (job.done >= goal) return Promise.resolve();
+  return new Promise(res => {
+    let el = null, gone = false;
+    const finish = () => { if (gone) return; gone = true; clearTimeout(timer); clearInterval(check); job.listeners.delete(tick); if (el) el.remove(); res(); };
+    const tick = () => {
+      if (job.done >= goal) return finish();
+      if (el) { const pct = Math.round(job.done / goal * 100); el.querySelector('i').style.width = pct + '%'; el.querySelector('span').textContent = `${pct}%`; }
+    };
+    const timer = setTimeout(() => {
+      el = document.createElement('div'); el.className = 'fly-load';
+      el.innerHTML = `<div>Loading the satellite map <span>0%</span></div><div class="bar"><i></i></div><button class="btn small ghost">Start now</button>`;
+      el.querySelector('button').onclick = e => { e.stopPropagation(); finish(); };
+      box.appendChild(el); tick();
+    }, 400);
+    const check = setInterval(() => { if (st.stop) finish(); }, 200);
+    job.listeners.add(tick);
+  });
+}
+
+// a trip's replay timeline: dated legs (in travel order) and stays, on the same day the leg before the stay it lands at
+function flyEvents(id) {
   // legs with no date can't be placed in time (they'd jump to the very start), so the replay leaves them out,
   // like the day by day view lists them under "No date yet"
   const legs = orderLegs((X().legsByTrip.get(id) || []).filter(l => isDate(l.date))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
   const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && X().ll[s.place]).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
-  if (!legs.length && !stays.length) return life ? null : toast('Add flights, drives or stays to replay this trip.', true);
-  // one timeline: on the same day the leg comes before the stay it lands at
   const ev = legs.map(x => ({ kind: 'leg', d: x.l.date || '', ...x })).concat(stays.map(s => ({ kind: 'stay', d: s.arrive, s })))
     .sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.kind === b.kind ? 0 : a.kind === 'leg' ? -1 : 1);
+  return { legs, stays, ev };
+}
+const flyLonLat = ll => [ll[1], ll[0]];
+const flyZoomFor = (a, b) => Math.max(1, Math.min(40, .9 / (d3.geoDistance(a, b) + .02)));
+// drives under ~400 miles are followed up close
+const flyFollow = x => !isFlight(x.l) && x.l.mode !== 'Boat' && num(x.l.miles) < 400 && hav(x.e[0], x.e[1]) > 1;
+const flyReduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// one leg's path: where it starts and ends, the line to follow (road route or great circle) and how far in to zoom
+function flyLeg(x, close, W, H, R) {
+  const a = flyLonLat(x.e[0]), b = flyLonLat(x.e[1]), flight = isFlight(x.l), road = flight ? null : groundPoints(x.l, x.e[0], x.e[1]);
+  const walk = road && road.length > 2 ? along(road) : null, gi = walk ? k => flyLonLat(walk(k)) : d3.geoInterpolate(a, b), z1 = flyZoomFor(a, b);
+  return { a, b, flight, road, walk, gi, zf: close ? Math.max(z1, (Math.max(W, H) * 6371 / 45) / R) : z1 };
+}
+// every satellite tile the replay's camera will look at, in the order it looks at them: it runs the same camera
+// moves as the replay (zoom in to each leg, follow it, pan to each stay, zoom out at the end) without drawing
+function flyTiles(id, W, H) {
+  const { legs, stays, ev } = flyEvents(id); if (!legs.length && !stays.length) return [];
+  const R = Math.min(W, H) * .42, reduce = flyReduce(), out = new Set(), lookAt = Math.min(W, H) / 4;
+  // while it zooms in or out (a second or so) only the photo layer at every other zoom level, for the middle of
+  // the screen: the level between borrows a blurrier tile from the one further out. That keeps a trip to a few
+  // hundred tiles instead of thousands.
+  const see = (c, zoom, passing) => {
+    const v = viewTiles(c[0], c[1], R * zoom, passing ? W / 2 : W, passing ? H / 2 : H); if (!v || (passing && v.z % 2)) return;
+    v.tiles.forEach(([x, y]) => (passing ? LAYERS.slice(0, 1) : LAYERS).forEach(base => out.add(tileUrl(base, v.z, x, y))));
+  };
+  // a move from one camera to another: enough steps that the view never jumps more than a quarter screen,
+  // plus a stop at every zoom level passed through
+  const move = (path, z0, z1) => {
+    const len = Math.max(1, d3.geoLength({ type: 'LineString', coordinates: d3.range(0, 1.0001, .02).map(path) })) * R * Math.max(z0, z1);
+    const ks = d3.range(0, 1.0001, 1 / Math.min(3000, Math.max(8, Math.ceil(len / lookAt))));
+    if (z0 !== z1) for (let L = 5; L <= MAX_Z + 1; L += .5) { const zoom = 256 * 2 ** L / (2 * Math.PI * R), k = (zoom - z0) / (z1 - z0); if (k > 0 && k < 1) ks.push(k); }
+    ks.sort((p, q) => p - q).forEach(k => see(path(k), z0 + (z1 - z0) * k, z0 !== z1));
+  };
+  let cam = flyLonLat((legs[0] || { e: [X().ll[stays[0].place]] }).e[0]), zoom = 1;
+  for (const x of ev) {
+    if (x.kind === 'leg') {
+      const g = flyLeg(x, !reduce && flyFollow(x), W, H, R);
+      if (!reduce) { const ci = d3.geoInterpolate(cam, g.a); move(ci, zoom, g.zf); }
+      zoom = g.zf; move(g.gi, zoom, zoom); cam = g.b;
+    } else {
+      const c = flyLonLat(X().ll[x.s.place]);
+      if (d3.geoDistance(c, cam) > .001) move(d3.geoInterpolate(cam, c), zoom, zoom);
+      cam = c;
+    }
+  }
+  return [...out];
+}
+
+async function flyover(id, life) {
+  const t = X().trip[id]; if (!t) return;
+  const { legs, stays, ev } = flyEvents(id);
+  if (!legs.length && !stays.length) return life ? null : toast('Add flights, drives or stays to replay this trip.', true);
   const box = $('#wrapped'); box.classList.remove('hidden');
   box.style.background = 'radial-gradient(120% 90% at 20% 10%, #1f2a44, #0d1018)';
   box.classList.toggle('life', !!life);
@@ -2036,15 +2112,14 @@ async function flyover(id, life) {
   canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
   const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
   const R = Math.min(W, H) * .42, proj = d3.geoOrthographic().translate([W / 2, H / 2]).clipAngle(90).precision(.3), path = d3.geoPath(proj, ctx);
-  const lonlat = ll => [ll[1], ll[0]], done = [], dots = [];
+  const lonlat = flyLonLat, done = [], dots = [];
   let cam = lonlat((legs[0] || { e: [X().ll[stays[0].place]] }).e[0]), zoom = 1, plane = null, miles = 0;
-  const zoomFor = (a, b) => Math.max(1, Math.min(40, .9 / (d3.geoDistance(a, b) + .02)));
-  // close in, the flat globe turns into a satellite map with roads and town names (Esri's free tiles)
-  const tileImg = new Map(), ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
-  const TILES = [ESRI + 'World_Imagery/MapServer/tile/', ESRI + 'Reference/World_Transportation/MapServer/tile/', ESRI + 'Reference/World_Boundaries_and_Places/MapServer/tile/'];
-  // only fetch tiles at the zoom a drive is followed at (not every level passed through while zooming)
+  // close in, the flat globe turns into a satellite map with roads and town names (Esri's free tiles). They're
+  // loaded before the replay starts (see flyTiles); one that's missing anyway is fetched only at the zoom a leg
+  // is followed at (not every level passed through while zooming), and meanwhile a blurrier tile from a level
+  // further out stands in for it
   let tileZ = null;
-  const getTile = (url, z) => { let im = tileImg.get(url); if (!im) { if (z !== tileZ) return null; im = new Image(); im.onload = () => { im.ok = true; }; im.src = url; tileImg.set(url, im); } return im.ok ? im : null; };
+  const getTile = (url, z) => { const e = tileEntry(url); if (e) return e.ok ? e.im : null; if (z === tileZ) loadTile(url); return null; };
   let tilesOn = false;
   const drawTiles = () => {
     const scale = R * zoom, zf = Math.log2(scale * 2 * Math.PI / 256), alpha = Math.max(0, Math.min(1, (zf - 5.5) / 1.5));
@@ -2054,13 +2129,18 @@ async function flyover(id, life) {
     const px = scale * 2 * Math.PI / n * Math.cos(lat0), span = Math.min(4, Math.ceil(Math.max(W, H) / 2 / Math.max(px, 1)) + 1);
     const lon = x => x / n * 360 - 180, lat = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
     ctx.save(); ctx.globalAlpha = alpha;
-    TILES.forEach(base => { for (let dy = -span; dy <= span; dy++) for (let dx = -span; dx <= span; dx++) {
+    LAYERS.forEach(base => { for (let dy = -span; dy <= span; dy++) for (let dx = -span; dx <= span; dx++) {
       const x = ((cx + dx) % n + n) % n, y = cy + dy; if (y < 0 || y >= n) continue;
       const nw = [lon(cx + dx), lat(y)], se = [lon(cx + dx + 1), lat(y + 1)];
       if (d3.geoDistance(nw, cam) > 1.4 || d3.geoDistance(se, cam) > 1.4) continue;
       const a = proj(nw), b = proj(se); if (!a || !b || b[0] < 0 || b[1] < 0 || a[0] > W || a[1] > H) continue;
-      const im = getTile(`${base}${z}/${y}/${x}`, z); if (!im) continue;
-      ctx.drawImage(im, a[0], a[1], b[0] - a[0] + .6, b[1] - a[1] + .6);
+      let im = getTile(tileUrl(base, z, x, y), z), sx = 0, sy = 0, sw = im ? im.naturalWidth || 256 : 0;
+      for (let k = 1; !im && k <= 5 && z - k >= 0; k++) {
+        const e = tileEntry(tileUrl(base, z - k, x >> k, y >> k)); if (!e || !e.ok) continue;
+        im = e.im; sw = (im.naturalWidth || 256) / 2 ** k; sx = (x - ((x >> k) << k)) * sw; sy = (y - ((y >> k) << k)) * sw;
+      }
+      if (!im) continue;
+      ctx.drawImage(im, sx, sy, sw, sw, a[0], a[1], b[0] - a[0] + .6, b[1] - a[1] + .6);
     } });
     ctx.restore();
   };
@@ -2094,7 +2174,7 @@ async function flyover(id, life) {
   const wait = ms => new Promise(res => { let left = ms, last = performance.now(); const tick = () => { if (st.stop) return res(); const now = performance.now(); if (!ctl.paused) left -= (now - last) * ctl.speed; last = now; if (left <= 0) res(); else setTimeout(tick, 50); }; tick(); });
   const attr = box.querySelector('.fly-attr'), elevBox = box.querySelector('.fly-elev');
   const card = box.querySelector('.fly-card'), hud = k => { $('#flyMiles').textContent = fmt(miles); if (k) $('#flyDate').textContent = niceDate(k); };
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduce = flyReduce();
   // photos: each one is shown once, at the stop it belongs to (its night, else its place on that day)
   const trip = (X().photosByTrip.get(id) || []).slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))), used = new Set();
   // a photo with a known spot goes where it was taken: partway along a drive or flight, at the start of a
@@ -2131,9 +2211,8 @@ async function flyover(id, life) {
       await wait(reduce ? 600 : i ? 1800 : 2600);
     }
   };
-  // drives under ~400 miles are followed up close; look up their towns and (for mountain drives) the climb, ahead of time
-  const follow = x => !isFlight(x.l) && x.l.mode !== 'Boat' && num(x.l.miles) < 400 && hav(x.e[0], x.e[1]) > 1;
-  const extras = {};
+  // drives followed up close: look up their towns and (for mountain drives) the climb, ahead of time
+  const follow = flyFollow, extras = {};
   const prep = x => {
     const pts = groundPoints(x.l, x.e[0], x.e[1]), at = along(pts.length > 1 ? pts : [x.e[0], x.e[1]]);
     const samp = d3.range(0, 1.0001, 1 / 40).map(at), out = { towns: [], elev: null };
@@ -2150,8 +2229,15 @@ async function flyover(id, life) {
     return out;
   };
   if (!reduce) ev.filter(x => x.kind === 'leg' && follow(x)).forEach(x => { extras[x.l.id] = prep(x); });
-  // between trips: a title card says which trip this is and how long since the last one
-  if (life) { draw(); card.innerHTML = life.intro(); card.classList.remove('hidden'); await wait(reduce ? 800 : 3000); card.classList.add('hidden'); }
+  // load the satellite map for the whole trip first (a bar shows how far along it is), so it's sharp as it flies.
+  // Between trips in the whole-life replay, a title card says which trip this is and how long since the last one
+  // while it loads, and once this trip is loaded the next one starts loading behind it.
+  const loaded = flyLoad(box, preloadTiles(flyTiles(id, W, H), { front: true }), st);
+  draw();
+  if (life) { card.innerHTML = life.intro(); card.classList.remove('hidden'); await Promise.all([wait(reduce ? 800 : 3000), loaded]); card.classList.add('hidden'); }
+  else await loaded;
+  if (st.stop) return;
+  if (life && life.list[life.i + 1]) { const next = life.list[life.i + 1].t.id; setTimeout(() => { if (!st.stop) preloadTiles(flyTiles(next, W, H)); }, 500); }
   const showElev = (e, k) => {
     if (!e) { elevBox.classList.add('hidden'); return; }
     const w = 180, h = 46, lo = Math.min(...e), hi = Math.max(...e), X0 = i => i / (e.length - 1) * w, Y = v => h - 4 - (v - lo) / (hi - lo || 1) * (h - 8);
@@ -2166,9 +2252,8 @@ async function flyover(id, life) {
   for (const x of ev) {
     if (st.stop) return;
     if (x.kind === 'leg') {
-      const a = lonlat(x.e[0]), b = lonlat(x.e[1]), flight = isFlight(x.l), road = flight ? null : groundPoints(x.l, x.e[0], x.e[1]), walk = road && road.length > 2 ? along(road) : null, gi = walk ? k => lonlat(walk(k)) : d3.geoInterpolate(a, b), z1 = zoomFor(a, b), cam0 = cam, z0 = zoom, ci = d3.geoInterpolate(cam0, a);
+      const xt = extras[x.l.id], close = !!xt, { a, b, flight, road, walk, gi, zf } = flyLeg(x, close, W, H, R), cam0 = cam, z0 = zoom, ci = d3.geoInterpolate(cam0, a);
       hud(x.l.date); card.classList.add('hidden');
-      const xt = extras[x.l.id], close = !!xt, zf = close ? Math.max(z1, (Math.max(W, H) * 6371 / 45) / R) : z1;
       tileZ = Math.min(17, Math.max(0, Math.round(Math.log2(R * zf * 2 * Math.PI / 256))));
       if (!reduce) await anim(close ? 1400 : 700, k => { cam = ci(k); zoom = z0 + (zf - z0) * k; });
       if (xt) await Promise.race([xt.ready, wait(2500)]);
