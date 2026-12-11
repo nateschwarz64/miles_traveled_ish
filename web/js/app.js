@@ -5,14 +5,14 @@ import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
-import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, isRoad } from './roads.js';
+import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind } from './roads.js';
 // Drives and bus rides get road miles once their road route is known. Miles you typed yourself stay as they are
 // (miles_source 'typed'); a straight-line guess ('estimate', or nothing) is replaced by the road distance ('road').
 let roadBusy = false;
 async function applyRoadMiles() {
   if (roadBusy || !S.D || S.dbVersion < 18 || (db.kind === 'local' && !window.TRAVEL_TEST_ROADS)) return;
-  const ups = D().legs.filter(l => isRoad(l) && l.miles_source !== 'typed').map(l => {
-    const [a, b] = legEnds(l); const m = a && b ? routeMiles(a, b) : null;
+  const ups = D().legs.filter(l => routeKind(l) && l.miles_source !== 'typed').map(l => {
+    const [a, b] = legEnds(l); const m = a && b ? routeMiles(a, b, routeKind(l)) : null;
     return m && (num(l.miles) !== m || l.miles_source !== 'road') ? { id: l.id, trip_id: l.trip_id, mode: l.mode, miles: m, miles_source: 'road' } : null;
   }).filter(Boolean);
   if (!ups.length) return;
@@ -1073,8 +1073,8 @@ function legForm({ id, trip, prefill, title } = {}) {
       const ap = c => X().airport[c] && parseLL(X().airport[c].latlong);
       const a = (mode === 'Flight' && ap(fa)) || X().ll[g('from_place').value], b = (mode === 'Flight' && ap(ta)) || X().ll[g('to_place').value];
       const est = a && b ? Math.round(hav(a, b) * (mode === 'Flight' ? 1 : 1.25)) : 0;
-      const road = mode !== 'Flight' && a && b ? routeMiles(a, b) : null;
-      body.querySelector('#milesHint').innerHTML = road ? `Road ${fmt(road)} mi${l.miles_source === 'typed' ? ' · you typed yours' : ''}` : est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
+      const kind = routeKind({ mode }), road = kind && a && b ? routeMiles(a, b, kind) : null;
+      body.querySelector('#milesHint').innerHTML = road ? `${kind === 'rail' ? 'Rail' : 'Road'} ${fmt(road)} mi${l.miles_source === 'typed' ? ' · you typed yours' : ''}` : est ? `Estimate ${fmt(est)} mi · <a href="#" id="useEst">use it</a>` : '';
       const u = body.querySelector('#useEst'); if (u) u.onclick = e => { e.preventDefault(); g('miles').value = est; };
       if (est && !g('miles').value && !id) g('miles').value = est;
     };

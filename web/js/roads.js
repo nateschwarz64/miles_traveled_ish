@@ -2,10 +2,14 @@
 // their two ends, once, and keep it in the Supabase "routes" table (keyed by the rounded ends, so editing a
 // leg's places fetches a fresh route and legs with the same ends share one). Until a route arrives, or when
 // there is none (across water, a far-fetched detour, the router is down), the leg stays a straight line.
+// Train legs do the same along railway lines, from the free BRouter server's "rail" profile; when it can't find
+// one (a town off the rails, a trip too long for it) they follow the roads instead, which at least keeps them on land.
 import { hav } from './util.js';
 
 const ROAD_MODES = new Set(['Car', 'Bus']);
 const ROUTERS = ['https://router.project-osrm.org/route/v1/driving/', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'];
+const RAIL = 'https://brouter.de/brouter';
+const RAIL_MAX_MI = 350;        // BRouter gives up after a few seconds on long trips; those go by road shape instead
 const GAP_MS = 1100;            // the public routers ask for no more than one request a second
 const MAX_DETOUR = 3;           // a road route over 3x the straight line is probably the wrong way round a lake or sea
 
@@ -15,8 +19,10 @@ const queue = [], queued = new Set();
 let store = null, busy = false, changed = [];
 
 export const isRoad = l => ROAD_MODES.has(l.mode);
+// which kind of route a leg follows: 'road' (car, bus), 'rail' (train), or none (flights, boats, hikes, overland)
+export const routeKind = l => ROAD_MODES.has(l.mode) ? 'road' : l.mode === 'Train' ? 'rail' : null;
 const r4 = p => p[0].toFixed(4) + ',' + p[1].toFixed(4);
-export const routeKey = (a, b) => r4(a) + ';' + r4(b);
+export const routeKey = (a, b, kind = 'road') => (kind === 'rail' ? 'rail:' : '') + r4(a) + ';' + r4(b);
 
 // Google's encoded polyline format, which is what OSRM sends back
 export function decode(s, precision = 5) {
@@ -65,23 +71,23 @@ export async function initRoutes(adapter) {
 
 // the points to draw for a leg: the road route if we have it, else the straight line (and ask for the route)
 export function groundPoints(l, a, b) {
-  if (!isRoad(l)) return [a, b];
-  const k = routeKey(a, b);
+  const kind = routeKind(l); if (!kind) return [a, b];
+  const k = routeKey(a, b, kind);
   if (routes.has(k)) return routes.get(k) || [a, b];
-  want(k, a, b);
+  want(k, a, b, kind);
   return [a, b];
 }
 // draw a leg's ground line, and reshape it in place once its road route comes back
 export function watchLine(l, a, b, poly) {
-  if (!isRoad(l)) return poly;
-  const k = routeKey(a, b);
+  const kind = routeKind(l); if (!kind) return poly;
+  const k = routeKey(a, b, kind);
   if (routes.has(k)) return poly;
   if (!lines.has(k)) lines.set(k, new Set());
   lines.get(k).add(poly);
   return poly;
 }
 // queue up routes for a set of legs (ends already found), e.g. everything on the map
-export function prefetch(items) { items.forEach(([l, a, b]) => { if (a && b && isRoad(l)) { const k = routeKey(a, b); if (!routes.has(k)) want(k, a, b); } }); }
+export function prefetch(items) { items.forEach(([l, a, b]) => { const kind = routeKind(l); if (a && b && kind) { const k = routeKey(a, b, kind); if (!routes.has(k)) want(k, a, b, kind); } }); }
 export const pending = () => queue.length;
 let listener = null, progress = null;
 export const onRoutes = fn => { listener = fn; };
@@ -89,18 +95,18 @@ export const onRoutes = fn => { listener = fn; };
 export const onProgress = fn => { progress = fn; };
 const tell = () => { if (progress) try { progress({ left: queue.length + (busy ? 1 : 0), saving: !!store }); } catch (e) { /* map gone */ } };
 
-function want(k, a, b) {
+function want(k, a, b, kind = 'road') {
   if (queued.has(k) || hav(a, b) < 0.3) return;
-  queued.add(k); queue.push({ k, a, b, tries: 0 });
+  queued.add(k); queue.push({ k, a, b, kind, tries: 0 });
   if (!busy) pump();
 }
 async function pump() {
   busy = true;
   while (queue.length) {
-    const job = queue.shift(), { k, a, b } = job;
+    const job = queue.shift(), { k, a, b, kind } = job;
     tell();
     let pts;
-    try { pts = await fetchRoute(a, b); } catch (e) {
+    try { pts = kind === 'rail' ? await fetchRail(a, b) : await fetchRoute(a, b); } catch (e) {
       // router busy or a blip: back of the line and try again a bit later; after 3 tries, wait for the next load
       if (++job.tries < 3) queue.push(job); else { queued.delete(k); lines.delete(k); }
       await new Promise(r => setTimeout(r, 4000)); continue;
@@ -134,9 +140,25 @@ async function fetchRoute(a, b) {
   throw last || new Error('no router');
 }
 
-// the road distance in miles between two ends, once their route is known (null: not known yet or no road)
-export function routeMiles(a, b) {
-  const pts = routes.get(routeKey(a, b)); if (!pts) return null;
+// a train: along the railway if BRouter finds one, else along the roads (keeps it off the sea), else null
+async function fetchRail(a, b) {
+  if (hav(a, b) <= RAIL_MAX_MI) {
+    const res = await fetch(`${RAIL}?lonlats=${a[1]},${a[0]}|${b[1]},${b[0]}&profile=rail&alternativeidx=0&format=geojson`);
+    // 403 "retry later" / 429 / 5xx: the server is busy, so try again later
+    if (res.status === 403 || res.status === 429 || res.status >= 500) throw new Error('rail router busy');
+    if (res.ok) {
+      const j = await res.json(), f = j.features && j.features[0], c = f && f.geometry && f.geometry.coordinates;
+      const len = f ? Number(f.properties['track-length']) : 0, straight = hav(a, b) * 1609.34;
+      if (c && c.length > 1 && !(straight > 8000 && len > straight * MAX_DETOUR)) return [a, ...simplify(c.map(p => [p[1], p[0]])), b];
+    }
+    // 400: no railway near one end, or it gave up: fall through to the roads
+  }
+  return fetchRoute(a, b);
+}
+
+// the road (or rail) distance in miles between two ends, once their route is known (null: not known yet or none)
+export function routeMiles(a, b, kind = 'road') {
+  const pts = routes.get(routeKey(a, b, kind)); if (!pts) return null;
   let m = 0; for (let i = 1; i < pts.length; i++) m += hav(pts[i - 1], pts[i]);
   return Math.round(m);
 }
