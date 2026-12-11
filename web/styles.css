@@ -369,3 +369,5 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .wrapped.life .fly-photo { padding-bottom: 96px; }
 .wrapped.life .fly-photo img { max-height: calc(100vh - 310px); }
 @media (prefers-reduced-motion: reduce) { .fly-photo figure { transition: none; } }
+.road-note.floating { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 900; }
+input[readonly] { background: var(--line, #eee); cursor: default; }
