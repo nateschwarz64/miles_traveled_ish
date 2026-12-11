@@ -191,6 +191,7 @@ function renderHome() {
     <button class="hero" data-click="imHere"><b>📍 I'm here</b><span>Log tonight's place from your location${P.current ? ' · ' + esc(P.current.name) : ''}</span></button>
     <div class="cta">
       <button data-click="replay"><b>▶ Replay my travels</b><span>Every flight and drive, in order, on the map</span></button>
+      <button data-click="lifeReplay"><b>🎬 Replay my whole life, slowly</b><span>Every trip like "Replay this trip", with photos</span></button>
       <button data-click="whereWasI"><b>🕰 Where was I?</b><span>Every night since ${esc(yearOf(P.nights[0] && P.nights[0].d) || 'the start')}, on a time slider</span></button>
       <button data-click="wrapped" data-arg="${lastYear}"><b>✨ ${lastYear} Wrapped</b><span>Your year, one tap at a time</span></button>
     </div>
@@ -1675,22 +1676,29 @@ function wrapped(year) {
 
 // Trip flyover: a globe whose camera follows each flight and drive with a little plane, zooming in for
 // short hops, and a postcard for every place you slept. Ends on a summary card.
-async function flyover(id) {
+// With `life` (the whole-life replay) it plays one trip of many: the life controls stay on screen, pause and
+// speed apply, and instead of the end buttons it shows the trip's totals for a moment and returns.
+async function flyover(id, life) {
   const t = X().trip[id]; if (!t) return;
-  const legs = orderLegs(X().legsByTrip.get(id) || []).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
-  const stays = (X().staysByTrip.get(id) || []).filter(s => X().ll[s.place]).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
-  if (!legs.length && !stays.length) return toast('Add flights, drives or stays to replay this trip.', true);
+  // legs with no date can't be placed in time (they'd jump to the very start), so the replay leaves them out,
+  // like the day by day view lists them under "No date yet"
+  const legs = orderLegs((X().legsByTrip.get(id) || []).filter(l => isDate(l.date))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
+  const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && X().ll[s.place]).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
+  if (!legs.length && !stays.length) return life ? null : toast('Add flights, drives or stays to replay this trip.', true);
   // one timeline: on the same day the leg comes before the stay it lands at
   const ev = legs.map(x => ({ kind: 'leg', d: x.l.date || '', ...x })).concat(stays.map(s => ({ kind: 'stay', d: s.arrive, s })))
     .sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.kind === b.kind ? 0 : a.kind === 'leg' ? -1 : 1);
   const box = $('#wrapped'); box.classList.remove('hidden');
   box.style.background = 'radial-gradient(120% 90% at 20% 10%, #1f2a44, #0d1018)';
-  box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="fly-title"><b>${esc(t.name)}</b><div class="fly-hud"><span id="flyDate">${t.start_date ? niceDate(t.start_date) : ''}</span><span><b id="flyMiles">0</b> mi</span></div></div>
-    <canvas class="fly-canvas"></canvas><div class="fly-elev hidden"></div><div class="fly-card hidden"></div><div class="fly-attr" style="display:none">Imagery © Esri, Maxar, Earthstar Geographics · Towns © OpenStreetMap</div>`;
-  const st = { stop: false };
-  box.onclick = e => { if (e.target.closest('[data-w=close]')) { st.stop = true; box.classList.add('hidden'); box.onclick = null; } else if (e.target.closest('[data-w=again]')) { st.stop = true; flyover(id); } };
+  box.classList.toggle('life', !!life);
+  box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="fly-title">${life ? `<span>${esc(life.label())}</span>` : ''}<b>${esc(t.name)}</b><div class="fly-hud"><span id="flyDate">${t.start_date ? niceDate(t.start_date) : ''}</span><span><b id="flyMiles">0</b> mi</span></div></div>
+    <canvas class="fly-canvas"></canvas><div class="fly-elev hidden"></div><div class="fly-card hidden"></div><div class="fly-attr" style="display:none">Imagery © Esri, Maxar, Earthstar Geographics · Towns © OpenStreetMap</div>${life ? life.bar() : ''}`;
+  const st = life ? life.cur : { stop: false }, ctl = life || { paused: false, speed: 1 };
+  if (life) life.wire(box);
+  else box.onclick = e => { if (e.target.closest('[data-w=close]')) { st.stop = true; box.classList.add('hidden'); box.onclick = null; } else if (e.target.closest('[data-w=again]')) { st.stop = true; flyover(id); } };
   let land = null, borders = null;
   try { const topo = await cachedJson(CDN.world110); land = topojson.feature(topo, topo.objects.land); borders = topojson.mesh(topo, topo.objects.countries, (a, b) => a !== b); } catch (e) { /* draw without land */ }
+  if (st.stop) return;
   const canvas = box.querySelector('canvas'), dpr = window.devicePixelRatio || 1, W = box.clientWidth, H = box.clientHeight;
   canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
   const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
@@ -1748,8 +1756,9 @@ async function flyover(id) {
     if (plane && d3.geoDistance(plane.at, cam) < Math.PI / 2) { const p = proj(plane.at); ctx.font = '22px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(plane.icon, p[0], p[1]); }
     attr.style.display = tilesOn ? '' : 'none';
   };
-  const anim = (ms, f) => new Promise(res => { const t0 = performance.now(); const step = now => { if (st.stop) return res(); const k = Math.min(1, (now - t0) / ms); f(k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2); draw(); if (k < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); });
-  const wait = ms => new Promise(res => setTimeout(res, ms));
+  // both clocks stand still while paused and run faster at 2× or 4× (the whole-life replay's controls)
+  const anim = (ms, f) => new Promise(res => { let el = 0, last = performance.now(); const step = now => { if (st.stop) return res(); if (!ctl.paused) el += Math.max(0, now - last) * ctl.speed; last = now; const k = ms > 0 ? Math.min(1, el / ms) : 1; f(k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2); draw(); if (k < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); });
+  const wait = ms => new Promise(res => { let left = ms, last = performance.now(); const tick = () => { if (st.stop) return res(); const now = performance.now(); if (!ctl.paused) left -= (now - last) * ctl.speed; last = now; if (left <= 0) res(); else setTimeout(tick, 50); }; tick(); });
   const attr = box.querySelector('.fly-attr'), elevBox = box.querySelector('.fly-elev');
   const card = box.querySelector('.fly-card'), hud = k => { $('#flyMiles').textContent = fmt(miles); if (k) $('#flyDate').textContent = niceDate(k); };
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1808,6 +1817,8 @@ async function flyover(id) {
     return out;
   };
   if (!reduce) ev.filter(x => x.kind === 'leg' && follow(x)).forEach(x => { extras[x.l.id] = prep(x); });
+  // between trips: a title card says which trip this is and how long since the last one
+  if (life) { draw(); card.innerHTML = life.intro(); card.classList.remove('hidden'); await wait(reduce ? 800 : 3000); card.classList.add('hidden'); }
   const showElev = (e, k) => {
     if (!e) { elevBox.classList.add('hidden'); return; }
     const w = 180, h = 46, lo = Math.min(...e), hi = Math.max(...e), X0 = i => i / (e.length - 1) * w, Y = v => h - 4 - (v - lo) / (hi - lo || 1) * (h - 8);
@@ -1864,8 +1875,98 @@ async function flyover(id) {
   plane = null;
   if (!reduce) { const b = done.flatMap(l => l.pts).concat(dots); if (b.length) { const ctr = d3.geoCentroid({ type: 'MultiPoint', coordinates: b }), ci = d3.geoInterpolate(cam, ctr), z0 = zoom; await anim(1200, k => { cam = ci(k); zoom = z0 + (1 - z0) * k; }); } }
   const nightsN = sum(stays, s => daysBetween(s.arrive, s.leave)), cs = tripCountries(id);
-  card.innerHTML = `<div class="k">The whole trip</div><b>${esc(t.name)}</b><div class="fly-stats"><div><b>${fmt(miles)}</b><span>miles</span></div><div><b>${fmt(nightsN)}</b><span>nights</span></div><div><b>${cs.length}</b><span>countr${cs.length === 1 ? 'y' : 'ies'}</span></div></div><div class="row" style="gap:8px;justify-content:center;margin-top:10px"><button class="btn small gold" data-w="again">↻ Again</button><button class="btn small fly-done" data-w="close">Done</button></div>`;
+  const stats = `<div class="fly-stats"><div><b>${fmt(miles)}</b><span>miles</span></div><div><b>${fmt(nightsN)}</b><span>nights</span></div><div><b>${cs.length}</b><span>countr${cs.length === 1 ? 'y' : 'ies'}</span></div></div>`;
+  if (life) { card.innerHTML = `<div class="k">The whole trip</div><b>${esc(t.name)}</b>${stats}`; card.classList.remove('hidden'); await wait(reduce ? 800 : 3500); return; }
+  card.innerHTML = `<div class="k">The whole trip</div><b>${esc(t.name)}</b>${stats}<div class="row" style="gap:8px;justify-content:center;margin-top:10px"><button class="btn small gold" data-w="again">↻ Again</button><button class="btn small fly-done" data-w="close">Done</button></div>`;
   card.classList.remove('hidden'); card.classList.add('end');
+}
+
+// Replay my whole life, slowly: every trip in date order, each played exactly like "Replay this trip" (same pace,
+// same photo stops), with a title card between trips. It can take hours, so it remembers where you left off,
+// and the bar at the bottom jumps around: previous/next trip, a timeline you tap to land on any year, a trip list.
+const LIFE_KEY = 'lifeReplay';
+function lifeTrips() {
+  const P = F();
+  return D().trips.filter(t => P.mine(t.id)).map(t => {
+    const ds = (X().legsByTrip.get(t.id) || []).filter(l => isDate(l.date) && legEnds(l).every(Boolean)).map(l => l.date)
+      .concat((X().staysByTrip.get(t.id) || []).filter(s => isDate(s.arrive) && X().ll[s.place]).flatMap(s => [s.arrive, s.leave].filter(isDate))).sort();
+    return ds.length ? { t, d0: ds[0], d1: ds[ds.length - 1], photos: (X().photosByTrip.get(t.id) || []).length } : null;
+  }).filter(Boolean).sort((a, b) => a.d0 < b.d0 ? -1 : a.d0 > b.d0 ? 1 : 0);
+}
+const lifeSaved = () => { try { return JSON.parse(localStorage.getItem(LIFE_KEY) || 'null') || {}; } catch (e) { return {}; } };
+const lifeSave = o => { try { localStorage.setItem(LIFE_KEY, JSON.stringify({ ...lifeSaved(), ...o })); } catch (e) { /* private mode */ } };
+function lifeTripSelect(list, at) {
+  const years = uniq(list.map(x => x.d0.slice(0, 4)));
+  return `<select class="life-pick">${years.map(y => `<optgroup label="${y}">${list.map((x, i) => x.d0.slice(0, 4) === y ? `<option value="${i}" ${i === at ? 'selected' : ''}>${esc(niceDate(x.d0, false))} · ${esc(x.t.name)}${x.photos ? ' · 📷 ' + x.photos : ''}</option>` : '').join('')}</optgroup>`).join('')}</select>`;
+}
+// the opening screen: pick up where you left off, start over, or start at any trip
+function lifeReplay() {
+  const list = lifeTrips(); if (!list.length) return toast('Add some trips with dates to replay.', true);
+  const saved = lifeSaved(), at = list.findIndex(x => x.t.id === saved.trip), photos = sum(list, x => x.photos);
+  const box = $('#wrapped'); box.classList.remove('hidden', 'life');
+  box.style.background = 'radial-gradient(120% 90% at 20% 10%, #1f2a44, #0d1018)';
+  box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="slide life-start"><div class="k">The slow way</div><div class="mid">Replay my whole life</div>
+    <p>${fmt(list.length)} trips from ${yearOf(list[0].d0)} to ${yearOf(list[list.length - 1].d1)}, each one played like "Replay this trip"${photos ? `, with ${fmt(photos)} photo${photos === 1 ? '' : 's'} along the way` : ''}. It takes a while. Pause any time, and next time it picks up where you left off.</p>
+    <div class="life-go">${at > 0 ? `<button class="btn gold" data-life="${at}">▶ Pick up at ${esc(list[at].t.name)} <span>${yearOf(list[at].d0)}</span></button>` : ''}
+    <button class="btn ${at > 0 ? 'ghost' : 'gold'}" data-life="0">${at > 0 ? '↺ Start from the beginning' : '▶ Start from the beginning'}</button>
+    <label>Or start at ${lifeTripSelect(list, Math.max(0, at))}</label><button class="btn ghost" data-life="pick">Start there</button></div></div>`;
+  box.onclick = e => {
+    if (e.target.closest('[data-w=close]')) { box.classList.add('hidden'); box.onclick = null; return; }
+    const b = e.target.closest('[data-life]'); if (!b) return;
+    playLife(list, b.dataset.life === 'pick' ? Number(box.querySelector('.life-pick').value) : Number(b.dataset.life));
+  };
+}
+async function playLife(list, start) {
+  const box = $('#wrapped'), saved = lifeSaved();
+  const life = { list, i: start, cur: null, paused: false, speed: [1, 2, 4].includes(saved.speed) ? saved.speed : 1, closed: false, jumped: false };
+  const yr = d => Number(d.slice(0, 4)) + (Number(d.slice(5, 7)) - 1) / 12;
+  const y0 = Math.floor(yr(list[0].d0)), y1 = Math.floor(yr(list[list.length - 1].d0)) + 1;
+  const pos = d => ((yr(d) - y0) / (y1 - y0) * 100).toFixed(2) + '%';
+  life.jump = k => { life.i = Math.max(0, Math.min(list.length - 1, k)); life.jumped = true; life.paused = false; if (life.cur) life.cur.stop = true; };
+  life.label = () => `Trip ${life.i + 1} of ${list.length} · ${yearOf(list[life.i].d0)}`;
+  life.intro = () => {
+    const x = list[life.i], prev = list[life.i - 1], gap = prev ? daysBetween(prev.d1, x.d0) : 0;
+    const later = gap > 60 ? (gap >= 365 ? `${Math.round(gap / 365)} year${Math.round(gap / 365) === 1 ? '' : 's'} later` : `${Math.round(gap / 30)} months later`) : gap > 1 ? `${gap} days later` : '';
+    return `<div class="k">${yearOf(x.d0)} · trip ${life.i + 1} of ${list.length}</div><b>${esc(x.t.name)}</b><div class="s">${niceDate(x.d0)}${x.d1 !== x.d0 ? ' to ' + niceDate(x.d1) : ''}${x.photos ? ` · 📷 ${x.photos}` : ''}</div>${later ? `<p>${later}</p>` : ''}`;
+  };
+  // the bar: ⏮ ⏸ ⏭, speed, the trip list, and a timeline of every trip (tap anywhere to jump to that time)
+  life.bar = () => `<div class="life-bar"><div class="life-line" title="Tap to jump to that time">${list.map((x, i) => `<i style="left:${pos(x.d0)}" class="${i === life.i ? 'on' : i < life.i ? 'done' : ''}"></i>`).join('')}
+      ${d3.range(y0, y1 + 1).filter(y => (y - y0) % Math.max(1, Math.ceil((y1 - y0) / 6)) === 0 || y === y1).map(y => `<span style="left:${pos(y + '-01-01')}">${y}</span>`).join('')}</div>
+    <div class="life-ctl"><button data-l="prev" title="Previous trip (←)">⏮</button><button data-l="pause" title="Pause (space)">${life.paused ? '▶' : '⏸'}</button><button data-l="next" title="Next trip (→)">⏭</button><button data-l="speed" title="Speed">${life.speed}×</button>${lifeTripSelect(list, life.i)}</div></div>`;
+  life.wire = el => {
+    const sel = el.querySelector('.life-bar .life-pick'); sel.onchange = () => life.jump(Number(sel.value));
+    el.onclick = e => {
+      if (e.target.closest('[data-w=close]')) return close();
+      const line = e.target.closest('.life-line');
+      if (line) { const r = line.getBoundingClientRect(), y = y0 + (e.clientX - r.left) / r.width * (y1 - y0);
+        let best = 0; list.forEach((x, i) => { if (Math.abs(yr(x.d0) - y) < Math.abs(yr(list[best].d0) - y)) best = i; }); return life.jump(best); }
+      const b = e.target.closest('[data-l]'); if (!b) return;
+      if (b.dataset.l === 'prev') life.jump(life.i - 1);
+      if (b.dataset.l === 'next') life.jump(life.i + 1);
+      if (b.dataset.l === 'pause') { life.paused = !life.paused; b.textContent = life.paused ? '▶' : '⏸'; el.classList.toggle('paused', life.paused); }
+      if (b.dataset.l === 'speed') { life.speed = life.speed === 1 ? 2 : life.speed === 2 ? 4 : 1; b.textContent = life.speed + '×'; lifeSave({ speed: life.speed }); }
+    };
+  };
+  const keys = e => {
+    if (life.closed || e.target.closest && e.target.closest('select,input,textarea')) return;
+    const k = { ' ': 'pause', ArrowLeft: 'prev', ArrowRight: 'next' }[e.key];
+    if (e.key === 'Escape') return close();
+    if (k) { e.preventDefault(); const b = box.querySelector(`[data-l=${k}]`); if (b) b.click(); }
+  };
+  const close = () => { life.closed = true; if (life.cur) life.cur.stop = true; document.removeEventListener('keydown', keys); box.classList.add('hidden'); box.classList.remove('life', 'paused'); box.onclick = null; };
+  document.addEventListener('keydown', keys);
+  while (!life.closed && life.i < list.length) {
+    life.jumped = false; life.cur = { stop: false }; box.classList.remove('paused');
+    lifeSave({ trip: list[life.i].t.id });
+    await flyover(list[life.i].t.id, life);
+    if (life.closed) return;
+    if (!life.jumped) life.i++;
+  }
+  document.removeEventListener('keydown', keys);
+  lifeSave({ trip: null });
+  const P = F(), card = box.querySelector('.fly-card');
+  if (card) { card.innerHTML = `<div class="k">That's everything so far</div><b>${fmt(list.length)} trips</b><div class="fly-stats"><div><b>${fmt(P.miles)}</b><span>miles</span></div><div><b>${P.visited.length}</b><span>countries</span></div></div><div class="row" style="gap:8px;justify-content:center;margin-top:10px"><button class="btn small fly-done" data-w="close">Done</button></div>`; card.classList.remove('hidden'); card.classList.add('end'); }
+  box.onclick = e => { if (e.target.closest('[data-w=close]')) close(); };
 }
 
 // ------------------------------------------------------------------ MAP
@@ -1877,6 +1978,7 @@ function renderMap() {
   panel.className = 'map-panel' + (mapOpts.panelOpen ? '' : ' min');
   panel.innerHTML = `<div class="row between"><b>Layers</b><button class="icon small" data-click="mapPanel">${mapOpts.panelOpen ? '–' : '☰'}</button></div><div class="body">
     <button class="btn small gold" style="width:100%;margin:6px 0" data-click="replay">▶ Replay ${esc(P0(S.focus).name)}'s travels</button>
+    <button class="btn small ghost" style="width:100%;margin:0 0 6px" data-click="lifeReplay">🎬 Slow replay with photos</button>
     <button class="btn small ghost" style="width:100%;margin:0 0 6px" data-click="whereWasI">🕰 Where was I?</button>
     <button class="btn small ghost" style="width:100%;margin:0 0 6px" data-click="familyPaths">👨‍👩‍👧 Family paths and group replay</button>
     <label><input type="checkbox" data-map="slept" ${mapOpts.slept ? 'checked' : ''}> Where I slept</label>
@@ -2477,7 +2579,7 @@ const ACTIONS = {
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
   mapTrip: a => { closeAll(); mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
-  replay: () => { closeAll(); startReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, familyPaths: () => { closeAll(); startFamilyPaths(); }, flyover: a => { closeAll(); flyover(a); }, wrapped: a => wrapped(a || S.today.slice(0, 4)),
+  replay: () => { closeAll(); startReplay(); }, lifeReplay: () => { closeAll(); lifeReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, familyPaths: () => { closeAll(); startFamilyPaths(); }, flyover: a => { closeAll(); flyover(a); }, wrapped: a => wrapped(a || S.today.slice(0, 4)),
   deleteTrip: a => { if ((X().legsByTrip.get(a) || []).length || (X().staysByTrip.get(a) || []).length) return toast('Delete or move its flights, drives and stays first.', true); confirmDel('trips', a, 'this trip').then(() => closeAll()); },
   mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
   wantSummit: a => summitForm({ prefill: { peak: a, status: 'Want to climb', date: null } }),
