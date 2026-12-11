@@ -355,6 +355,11 @@ function tripDetail(id) {
 // the little vehicle that moves along a leg in replays
 const legEmoji = l => isFlight(l) ? '✈️' : ({ Car: '🚗', Train: '🚆', Boat: '⛴️', Bus: '🚌', Hike: '🥾' })[l.mode] || '🚗';
 const legIcon = l => l.mode === 'Flight' ? '✈︎' : l.mode === 'Train' ? '🚆' : l.mode === 'Boat' ? '⛴' : l.mode === 'Hike' ? '🥾' : l.mode === 'Bus' ? '🚌' : l.mode === 'Overland' ? '🧭' : '🚗';
+// an overnight leg (sleeper train, red-eye, night bus or boat) leaves one day and gets there the next:
+// the night in between is an in-transit night at the place it left from, and replays ride straight through it
+const overnightLeg = l => !!l && isDate(l.date) && isDate(l.end_date) && l.end_date > l.date;
+const overnightText = 'Overnight: slept on the way (sleeper train, red-eye, night bus or boat), got there the next day';
+async function overnightNight(l) { if (overnightLeg(l) && l.trip_id && l.from_place) await setNights(l.trip_id, l.date, 1, l.from_place, true); }
 function tripRange(id) {
   const t = X().trip[id] || {}, legs = X().legsByTrip.get(id) || [], stays = X().staysByTrip.get(id) || [];
   const ds = [t.start_date, t.end_date].concat(legs.map(l => l.date), stays.flatMap(s => [s.arrive, s.leave])).filter(isDate).sort();
@@ -378,16 +383,18 @@ function dayHtml(id) {
   const [a, b] = tripRange(id), legs = orderLegs(X().legsByTrip.get(id) || []), byDay = groupBy(legs.filter(l => isDate(l.date)), l => l.date);
   const undated = legs.filter(l => !isDate(l.date)), wk = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const legRow = l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">${legIcon(l)} ${esc(legName(l))}</div>
-    <div class="s">${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) + ' date' : ''}</div></div><span class="icon">✎</span></div>`;
+    <div class="s">${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${overnightLeg(l) ? ` · 🌙 overnight, got there ${wk[new Date(l.end_date + 'T12:00:00').getDay()]} ${esc(niceDate(l.end_date, false))}` : ''}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) + ' date' : ''}</div></div><span class="icon">✎</span></div>`;
   const rows = [];
   for (let d = a, n = 1; d <= b; d = addDays(d, 1), n++) {
     const st = nightStay(id, d), last = d === b, dl = byDay.get(d) || [];
     const other = st && st.trip_id !== id ? ` <span class="chip gray">${esc((X().trip[st.trip_id] || {}).name || 'other trip')}</span>` : '';
-    const night = st ? `🛏 ${esc(st.place)}${st.in_transit ? ' <span class="chip gray">in transit</span>' : ''}${st.confidence && st.confidence !== 'Exact' ? ` <span class="chip gray">${esc(st.confidence.toLowerCase())}</span>` : ''}${other}`
+    const ride = dl.find(overnightLeg), arrived = legs.filter(l => overnightLeg(l) && l.end_date === d && isDate(l.date) && l.date < d);
+    const night = ride && (!st || st.in_transit) ? `${legIcon(ride)} On the overnight ${esc(ride.mode === 'Flight' ? 'flight' : ride.mode === 'Car' ? 'drive' : ride.mode.toLowerCase())} to ${esc(String(ride.to_place || '').split(',')[0])} <span class="chip gray">in transit</span>${st ? '' : ' <span class="chip gray">tap to log it</span>'}`
+      : st ? `🛏 ${esc(st.place)}${st.in_transit ? ' <span class="chip gray">in transit</span>' : ''}${st.confidence && st.confidence !== 'Exact' ? ` <span class="chip gray">${esc(st.confidence.toLowerCase())}</span>` : ''}${other}`
       : last ? '<span class="muted">🏠 Home (last day)</span>' : '<span class="muted">🛏 Not logged — tap to set</span>';
     const wd = wk[new Date(d + 'T12:00:00').getDay()];
     rows.push(`<div class="day-row"><div class="day-h"><b>${wd}, ${niceDate(d, false)}</b><span class="tiny muted">Day ${n}</span></div>
-      <div class="card list">${dl.map(legRow).join('')}
+      <div class="card list">${arrived.map(l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">🌅 Got to ${esc(String(l.to_place || '').split(',')[0])}</div><div class="s">${legIcon(l)} overnight from ${esc(String(l.from_place || '').split(',')[0])}</div></div><span class="icon">✎</span></div>`).join('')}${dl.map(legRow).join('')}
         <div class="item tap day-night" data-click="dayNight" data-arg="${esc(id + '|' + d)}"><div class="grow">${night}</div><span class="icon">✎</span></div></div>
       ${dayPhotos(id, d).length ? `<div class="day-photos">${dayPhotos(id, d).map(ph => `<span data-click="photo" data-arg="${esc(ph.id)}" title="${esc(ph.place || '')}">${img(ph.path)}</span>`).join('')}</div>` : ''}
       <div class="row wrap" style="gap:6px"><button class="btn small ghost day-add" data-click="dayLeg" data-arg="${esc(id + '|' + d)}">+ Travel on ${niceDate(d, false)}</button><button class="btn small ghost day-add" data-click="dayPhotos" data-arg="${esc(id + '|' + d)}">+ Photos</button></div></div>`);
@@ -420,7 +427,7 @@ function dayNight(arg) {
   const guess = st ? st.place : ((X().legsByTrip.get(id) || []).filter(l => l.date === d).map(l => l.to_place).filter(Boolean).pop() || '');
   openSheet(`Night of ${niceDate(d)}`, `${datalists()}<form id="nightF">
     ${field({ k: 'place', label: 'Where you slept', value: guess, list: 'placesList', hint: placeHint })}
-    ${field({ k: 'transit', label: 'Layover', type: 'check', text: 'In transit (never left the airport)', value: !!(st && st.in_transit) })}
+    ${field({ k: 'transit', label: 'In transit', type: 'check', text: 'In transit (on an overnight train, flight or bus, or a layover where you never left the airport)', value: !!(st && st.in_transit) })}
     <p class="tiny muted">You stay here every night until the next day you travel somewhere else. Stays on either side in the same place are joined into one.</p>
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${st ? `<button type="button" class="btn danger" id="nightClear">Not on the trip this night</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#nightF');
@@ -577,6 +584,7 @@ function nextStop(id, prefill = {}) {
     <div class="two">${field({ k: 'mode', label: 'How', type: 'select', options: ['Car', 'Flight', 'Train', 'Bus', 'Boat', 'Hike', 'Overland'], value: prefill.mode || 'Car' })}${field({ k: 'date', label: 'Date', type: 'date', value: date })}</div>
     <div class="two" id="apRow" style="display:none">${field({ k: 'from_airport', label: 'From airport', list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', list: 'airportsList', ph: 'LGW' })}<div class="tiny muted" id="apHint" style="grid-column:1/-1"></div></div>
     ${field({ k: 'pass', label: 'Overnight', type: 'check', text: "Didn't stay the night (passed through, or more stops that day)", value: prefill.nights === 0 })}
+    ${field({ k: 'overnight', label: '', type: 'check', text: overnightText })}
     <p class="tiny muted">You'll stay there every night until the next day you travel somewhere else. Coming home adds no nights.</p>
     <div class="row" style="gap:8px;margin-top:16px"><button class="btn grow" name="go" value="next" type="submit">Add &amp; next stop</button><button class="btn ghost grow" name="go" value="done" type="submit">Add stop</button></div></form>`, body => {
     const f = body.querySelector('#stopF'), g = n => f.querySelector(`[name="${n}"]`);
@@ -603,7 +611,8 @@ function nextStop(id, prefill = {}) {
       const ap = c => c && X().airport[c] && parseLL(X().airport[c].latlong), A = ap(fa) || X().ll[from], B = ap(ta) || X().ll[to];
       // another stop on the same day goes after the ones already there
       const sameDay = orderLegs((X().legsByTrip.get(id) || []).filter(l => l.date === r.date)), seq = sameDay.length ? sameDay.length + 1 : null;
-      const leg = { id: newId(), trip_id: id, mode: r.mode, date: r.date, from_place: from, to_place: to, from_airport: fa, to_airport: ta, people: [], date_confidence: 'Exact',
+      const arr = r.overnight ? addDays(r.date, 1) : r.date;
+      const leg = { id: newId(), trip_id: id, mode: r.mode, date: r.date, ...(r.overnight ? { end_date: arr } : {}), from_place: from, to_place: to, from_airport: fa, to_airport: ta, people: [], date_confidence: 'Exact',
         miles: A && B ? Math.round(hav(A, B) * (r.mode === 'Flight' ? 1 : 1.25)) : null, ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}), ...(seq && S.dbVersion >= 20 ? { seq } : {}) };
       const home = tripHome(id, r.date);
       // the last place you stayed now runs right up to this travel day
@@ -611,11 +620,12 @@ function nextStop(id, prefill = {}) {
       if (ls && ls.leave < r.date && samePlace(ls.place, from) && !samePlace(from, home)) await setNights(id, ls.leave, daysBetween(ls.leave, r.date), ls.place, !!ls.in_transit);
       if (seq && S.dbVersion >= 20) await saveMany('legs', sameDay.map((x, k) => ({ id: x.id, trip_id: x.trip_id, mode: x.mode, seq: k + 1 })));
       await save('legs', leg);
-      const backHome = samePlace(to, home), n = r.pass || backHome ? 0 : nightsUntilNext(id, r.date, to);
-      if (n) await setNights(id, r.date, n, to, false);
+      await overnightNight(leg);
+      const backHome = samePlace(to, home), n = r.pass || backHome ? 0 : nightsUntilNext(id, arr, to);
+      if (n) await setNights(id, arr, n, to, false);
       toast(n ? `Added ${to.split(',')[0]}, ${n} night${n === 1 ? '' : 's'}` : `Added ${to.split(',')[0]}`); closeSheet(); refresh();
       // keep going: the next stop starts from here, on the same day if you didn't stay the night
-      if (go === 'next' && !backHome) nextStop(id, { from: to, date: n ? addDays(r.date, n) : r.date, title: 'Next stop' });
+      if (go === 'next' && !backHome) nextStop(id, { from: to, date: n ? addDays(arr, n) : arr, title: 'Next stop' });
     }); };
   });
 }
@@ -1056,6 +1066,7 @@ function legForm({ id, trip, prefill, title } = {}) {
       <div class="two">${field({ k: 'from_airport', label: 'From airport', value: l.from_airport, list: 'airportsList', ph: 'DEN' })}${field({ k: 'to_airport', label: 'To airport', value: l.to_airport, list: 'airportsList', ph: 'LGW' })}</div><div class="tiny muted" id="apHint"></div></div>
     <div class="two">${field({ k: 'from_place', label: 'From place', value: l.from_place, list: 'placesList' })}${field({ k: 'to_place', label: 'To place', value: l.to_place, list: 'placesList', hint: placeHint })}</div>
     <div class="two">${field({ k: 'date', label: 'Date', type: 'date', value: l.date })}${field({ k: 'miles', label: 'Miles', type: 'number', value: l.miles, hint: '<span id="milesHint"></span>' })}</div>
+    ${field({ k: 'overnight', label: '', type: 'check', text: overnightText, value: overnightLeg(l) })}
     ${peoplePicker(l.people)}
     <details class="more-details"><summary class="small muted">More details (name, flight number, class, cost, notes)</summary>
     <div class="two">${field({ k: 'name', label: 'Name (optional)', value: l.name, ph: id ? legName(Object.assign({}, l, { name: null })) : 'Filled in from the places' })}${field({ k: 'flight_no', label: 'Flight number', value: l.flight_no, ph: 'UA 123' })}</div>
@@ -1096,8 +1107,14 @@ function legForm({ id, trip, prefill, title } = {}) {
         if (code && !X().airport[code]) await save('airports', { code, name: code, place: rec[side + '_place'], latlong: (X().place[rec[side + '_place']] || {}).latlong || null });
       }
       if (!rec.date) rec.date_confidence = null; else if (!rec.date_confidence) rec.date_confidence = 'Exact';
+      // overnight: arrives the next day (a longer one you set before keeps its own end date), and that night is in transit
+      const was = overnightLeg(l) && l.date === rec.date;
+      rec.end_date = rec.overnight && isDate(rec.date) ? (was ? l.end_date : addDays(rec.date, 1)) : null;
+      delete rec.overnight;
       rec.id = id || newId();
-      await save('legs', rec); toast('Saved'); closeSheet(); refresh();
+      await save('legs', rec);
+      if (rec.end_date && !was) await overnightNight(Object.assign({}, l, rec));
+      toast('Saved'); closeSheet(); refresh();
     }); };
   });
 }
@@ -1109,7 +1126,7 @@ function stayForm({ id, trip, prefill } = {}) {
     <div class="two">${field({ k: 'arrive', label: 'First night', type: 'date', value: s.arrive })}${field({ k: 'leave', label: 'Morning you left', type: 'date', value: s.leave })}</div>
     <div class="two">${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(), value: s.trip_id })}${field({ k: 'cost', label: 'Cost ($)', type: 'number', value: s.cost })}</div>
     ${peoplePicker(s.people && s.people.length ? s.people : [S.focus])}
-    <div class="two">${field({ k: 'confidence', label: 'Dates are', type: 'select', options: SURE, value: s.confidence || 'Exact' })}${field({ k: 'in_transit', label: 'Layover', type: 'check', text: 'Never left the airport', value: !!s.in_transit })}</div>
+    <div class="two">${field({ k: 'confidence', label: 'Dates are', type: 'select', options: SURE, value: s.confidence || 'Exact' })}${field({ k: 'in_transit', label: 'Layover', type: 'check', text: 'In transit (overnight travel, or never left the airport)', value: !!s.in_transit })}</div>
     ${field({ k: 'notes', label: 'Notes', type: 'textarea', value: s.notes })}
     <div class="row" style="margin-top:16px"><button class="btn grow">Save</button>${id ? `<button type="button" class="btn danger" data-click="deleteStay" data-arg="${esc(id)}">Delete</button>` : ''}</div></form>`, body => {
     const f = body.querySelector('#stayF');
@@ -2042,7 +2059,9 @@ function flyEvents(id) {
   // legs with no date can't be placed in time (they'd jump to the very start), so the replay leaves them out,
   // like the day by day view lists them under "No date yet"
   const legs = orderLegs((X().legsByTrip.get(id) || []).filter(l => isDate(l.date))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
-  const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && X().ll[s.place]).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
+  // the in-transit night of an overnight train or flight is ridden through, not shown as a stop back where it left
+  const rides = new Set(legs.filter(x => overnightLeg(x.l)).map(x => x.l.date));
+  const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && X().ll[s.place] && !(s.in_transit && rides.has(s.arrive) && daysBetween(s.arrive, s.leave) === 1)).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
   const ev = legs.map(x => ({ kind: 'leg', d: x.l.date || '', ...x })).concat(stays.map(s => ({ kind: 'stay', d: s.arrive, s })))
     .sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.kind === b.kind ? 0 : a.kind === 'leg' ? -1 : 1);
   return { legs, stays, ev };
