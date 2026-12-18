@@ -76,6 +76,11 @@ export function splitDateline(pts) {
   return out;
 }
 export const arcLines = (a, b, n) => splitDateline(arc(a, b, n));
+// a line's points with no jump of more than 180° between neighbours (it goes the short way round), first point in -180..180
+export function unwrapLine(pts) {
+  let prev = null;
+  return pts.map(p => { let x = p[1]; if (prev === null) x = wrapLng(x); else { while (x - prev > 180) x -= 360; while (x - prev < -180) x += 360; } prev = x; return [p[0], x]; });
+}
 export function arc(a, b, n = 32) {
   const r = Math.PI / 180, [la1, lo1] = [a[0] * r, a[1] * r], [la2, lo2] = [b[0] * r, b[1] * r];
   const d = 2 * Math.asin(Math.sqrt(Math.sin((la2 - la1) / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin((lo2 - lo1) / 2) ** 2));

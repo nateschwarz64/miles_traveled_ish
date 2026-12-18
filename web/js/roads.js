@@ -113,7 +113,7 @@ async function pump() {
     }
     routes.set(k, pts);
     if (store) store.put({ key: k, geom: pts ? encode(pts) : null }).catch(() => {});
-    (lines.get(k) || []).forEach(p => { if (pts && p._map) p.setLatLngs(pts); }); lines.delete(k);
+    (lines.get(k) || []).forEach(p => { if (pts && p._map) p.setPts ? p.setPts(pts) : p.setLatLngs(pts); }); lines.delete(k);
     changed.push(k);
     if (listener && !queue.length) { const c = changed; changed = []; listener(c); }
     await new Promise(r => setTimeout(r, GAP_MS));
