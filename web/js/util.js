@@ -77,6 +77,16 @@ export function splitDateline(pts) {
 }
 export const arcLines = (a, b, n) => splitDateline(arc(a, b, n));
 // a line's points with no jump of more than 180° between neighbours (it goes the short way round), first point in -180..180
+// Where a map of these [lat, lng] points should start so it shows them all in the least longitude: the map's edge
+// goes in the widest stretch with nothing in it (for a Denver–Tokyo trip that's over the Atlantic, so the Pacific
+// is in the middle). Returns { start, span }: the points fit in start..start+span (start in -180..180).
+export function lngWindow(pts) {
+  const xs = [...new Set(pts.map(p => Math.round(wrapLng(p[1]) * 100) / 100))].sort((a, b) => a - b);
+  if (!xs.length) return { start: -180, span: 360 };
+  let gap = xs[0] + 360 - xs[xs.length - 1], start = xs[0];
+  for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > gap) { gap = xs[i] - xs[i - 1]; start = xs[i]; }
+  return { start, span: 360 - gap };
+}
 export function unwrapLine(pts) {
   let prev = null;
   return pts.map(p => { let x = p[1]; if (prev === null) x = wrapLng(x); else { while (x - prev > 180) x -= 360; while (x - prev < -180) x += 360; } prev = x; return [p[0], x]; });

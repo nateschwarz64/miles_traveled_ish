@@ -1,6 +1,6 @@
 // Miles Traveled — pages, forms and actions.
 import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween, hav, parseLL, groupBy, sum, uniq, pct, newId, sumBy, toast,
-  cachedJson, arc, arcLines, splitDateline, wrapLng, unwrapLine, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
+  cachedJson, arc, arcLines, splitDateline, wrapLng, unwrapLine, lngWindow, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
@@ -356,13 +356,40 @@ function worldLine(pts, style) {
 function worldPin(make, ll) {
   let mid = [ll[0], wrapLng(ll[1])];
   const pins = WORLDS.map(o => make([mid[0], mid[1] + o])), g = L.featureGroup(pins);
-  g.getBounds = () => L.latLngBounds([mid, mid]); g.getLatLng = () => L.latLng(mid);
+  g.getBounds = () => L.latLngBounds([mid, mid]); g.getLatLng = () => L.latLng(mid); g._mid = () => [mid];
   // p may run past ±180 (a plane partway across the date line): its copies sit on the matching copies of the line
   g.setLatLng = p => { mid = [p[0], p[1]]; pins.forEach((m, i) => m.setLatLng([p[0], p[1] + WORLDS[i]])); return g; };
   g.setIcon = ic => { pins.forEach(m => m.setIcon(ic)); return g; };
   g.setTooltipContent = c => { pins.forEach(m => m.setTooltipContent(c)); return g; };
   return g;
 }
+// every point a layer draws (its middle copy), for fitting the map to it. ends: only the two ends of each line
+function layerPts(layer, out = [], ends = false) {
+  if (layer._mid) { const m = typeof layer._mid === 'function' ? layer._mid() : layer._mid; out.push(...(ends && m.length > 2 ? [m[0], m[m.length - 1]] : m)); }
+  else if (layer.eachLayer) layer.eachLayer(l => layerPts(l, out, ends));
+  else if (layer.getLatLng) { const c = layer.getLatLng(); out.push([c.lat, c.lng]); }
+  return out;
+}
+// Fit the big map to these places using as little of the world as it can: the edge goes in the widest stretch
+// with no places (see lngWindow), and the zoom can stop between steps (zoomSnap), so everything fills the screen
+// instead of half the world or two and a bit. `places` (where you slept, where legs start and end) decide the
+// left and right edges; `pts` (also the curve of each flight) the top and bottom. Kept so 🌍 and full screen refit.
+let mapFitPts = null, mapFitOpts = {};
+function fitWorld(places, opts = {}, pts = places) {
+  const ok = p => p && isFinite(p[0]) && isFinite(p[1]);
+  places = (places || []).filter(ok); pts = (pts || []).filter(ok); if (!map || !places.length) return;
+  mapFitPts = [places, pts]; mapFitOpts = opts;
+  // (a hair west of the first place, so rounding never sends that place a whole world round to the far side)
+  const start = lngWindow(places).start - .001, into = x => start + ((wrapLng(x) - start) % 360 + 360) % 360;
+  let w = Infinity, e = -Infinity, s = Infinity, n = -Infinity;
+  places.forEach(p => { const x = into(p[1]); w = Math.min(w, x); e = Math.max(e, x); });
+  places.concat(pts).forEach(p => { s = Math.min(s, p[0]); n = Math.max(n, p[0]); });
+  const pad = 24, b = L.latLngBounds([[Math.max(-80, s), w], [Math.min(84, n), e]]);
+  if (e - w < .02 && n - s < .02) return map.setView(b.getCenter(), Math.min(12, opts.maxZoom || 12));
+  map.fitBounds(b, Object.assign({ paddingTopLeft: [pad, pad], paddingBottomRight: [pad, pad], maxZoom: 12 }, opts));
+}
+// (the photo map's pins aren't drawn on the side copies, so it fits its own way)
+const refitMap = () => { if (!map) return; if (mapOpts.photos) return drawPhotoMap(true); if (mapFitPts) fitWorld(mapFitPts[0], mapFitOpts, mapFitPts[1]); };
 const legLine = (l, a, b, style) => isFlight(l) ? worldLine(arc(a, b), style) : watchLine(l, a, b, worldLine(groundPoints(l, a, b), style));
 function tripDetail(id) {
   if (!X().trip[id]) return toast('Trip not found', true);
@@ -2583,13 +2610,15 @@ function renderMap() {
   $('#mapYear').onchange = e => { mapOpts.year = e.target.value; drawMap(true); };
   $('#mapTrip').onchange = e => { mapOpts.trip = e.target.value; drawMap(true); };
   mapInit();
-  setTimeout(() => map.invalidateSize(), 60);
-  drawMap();
+  // the first time, fit everything to the screen (later visits keep where you left the map)
+  const first = !mapFitPts;
+  setTimeout(() => { map.invalidateSize(); if (first) refitMap(); }, 60);
+  drawMap(first);
 }
 // the one Leaflet map on the Map page, and its base: street map, or satellite for the photo map
 function mapInit() {
   if (!map) {
-    map = L.map('map', { worldCopyJump: true, zoomControl: false }).setView([30, 0], 2);
+    map = L.map('map', { worldCopyJump: true, zoomControl: false, zoomSnap: 0.1, wheelPxPerZoomLevel: 120 }).setView([30, 0], 2);
     L.control.zoom({ position: 'topleft' }).addTo(map);
     // full screen: the map covers the page, and the browser goes full screen too where it can (not on iPhone).
     // The whole page goes full screen, not just the map, so sheets opened from map popups still show.
@@ -2599,6 +2628,13 @@ function mapInit() {
       return b;
     } });
     new FS().addTo(map);
+    // 🌍: back to everything on the map, fitted to the screen (after you've panned or zoomed around)
+    const FIT = L.Control.extend({ options: { position: 'topleft' }, onAdd() {
+      const b = L.DomUtil.create('a', 'leaflet-bar map-fs-btn map-fit-btn'); b.href = '#'; b.title = 'Fit everything'; b.setAttribute('role', 'button'); b.textContent = '🌍';
+      L.DomEvent.on(b, 'click', e => { L.DomEvent.stop(e); refitMap(); });
+      return b;
+    } });
+    new FIT().addTo(map);
     mapBase.street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap contributors' });
     map.on('moveend', () => { if (mapOpts.photos) drawPhotoPins(); });
   }
@@ -2608,12 +2644,13 @@ function toggleMapFullscreen(force) {
   const wrap = $('#mapWrap'), on = force !== undefined ? force : !wrap.classList.contains('fullscreen');
   wrap.classList.toggle('fullscreen', on);
   document.body.classList.toggle('map-fs', on);
-  const btn = wrap.querySelector('.map-fs-btn'); if (btn) { btn.textContent = on ? '✕' : '⛶'; btn.title = on ? 'Exit full screen' : 'Full screen'; }
+  const btn = wrap.querySelector('.map-fs-btn:not(.map-fit-btn)'); if (btn) { btn.textContent = on ? '✕' : '⛶'; btn.title = on ? 'Exit full screen' : 'Full screen'; }
   try {
     if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
     if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   } catch (e) { /* the CSS overlay still works */ }
-  setTimeout(() => map && map.invalidateSize(), 120);
+  // once the map has its new size, fit everything to it again
+  setTimeout(() => { if (map) { map.invalidateSize(); refitMap(); } }, 200);
 }
 // leaving browser full screen (Esc or the system gesture) also leaves ours
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && $('#mapWrap') && $('#mapWrap').classList.contains('fullscreen')) toggleMapFullscreen(false); });
@@ -2671,7 +2708,7 @@ async function drawMap(fit) {
       FOURTEENERS.filter(p => !done.has(p.name)).forEach(p => L.marker(p.ll, { icon: peakIcon('left') }).bindPopup(`<b>${esc(p.name)}</b><br>${fmt(p.ft)} ft · ${esc(p.range)}<br><a href="#" data-click="newSummitPeak" data-arg="${esc(p.name)}">+ Log it</a>`).addTo(g)); }
     mapLayers.summits = g.addTo(map);
   }
-  if (fit) { const layers = [mapLayers.slept, mapLayers.routes, mapLayers.summits].filter(Boolean), b = layers.length ? L.featureGroup(layers).getBounds() : null; if (b && b.isValid()) map.fitBounds(b.pad(.15)); }
+  if (fit) { const ls = [mapLayers.slept, mapLayers.routes, mapLayers.summits].filter(Boolean); fitWorld(ls.flatMap(l => layerPts(l, [], true)), {}, ls.flatMap(l => layerPts(l))); }
   drawEarth();
 }
 function earthFolders() { return uniq(D().layers.flatMap(l => (l.geojson.features || []).map(f => f.properties.folder || l.name))); }
@@ -2788,7 +2825,7 @@ function startReplay() {
   const g = L.featureGroup().addTo(map), plane = worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'plane-icon', html: legEmoji(legs[0].l), iconSize: [20, 20] }) }), legs[0].e[0]).addTo(g);
   const bar = $('#replayBar'); bar.classList.remove('hidden');
   bar.innerHTML = `<div class="grow"><b id="rpDate">—</b><div class="s" id="rpSub"></div></div><div style="text-align:right"><b id="rpMiles">0</b><div class="s">miles</div></div><button id="rpSpeed">1×</button><button id="rpStop">■</button>`;
-  map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e)).pad(.1));
+  fitWorld(legs.flatMap(x => x.e), {}, legs.flatMap(x => isFlight(x.l) ? arc(x.e[0], x.e[1], 16) : x.e));
   const st = replayState = { stop: false, speed: 1, miles: 0, countries: new Set() };
   $('#rpSpeed').onclick = () => { st.speed = st.speed === 1 ? 4 : st.speed === 4 ? 16 : 1; $('#rpSpeed').textContent = st.speed + '×'; };
   $('#rpStop').onclick = () => { stopReplay(); drawMap(); };
@@ -2840,7 +2877,7 @@ function startWhereWasI() {
   const dots = Object.keys(first).map(p => ({ p, i: first[p], on: null, m: worldPin(c => L.circleMarker(c, { radius: 4, color: '#fff', weight: 1, fillColor: '#eda100', fillOpacity: 1 }).bindTooltip(esc(p)), X().ll[p]) }));
   const trail = worldLine([], { color: '#eda100', weight: 2.5, opacity: .8 }).addTo(g);
   const pin = worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'wwi-pin', html: '<span></span>', iconSize: [18, 18] }), zIndexOffset: 1000 }), X().ll[nights[0].place]).addTo(g);
-  map.fitBounds(L.latLngBounds(dots.map(d => X().ll[d.p])).pad(.1));
+  fitWorld(dots.map(d => X().ll[d.p]));
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
   bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="wwDate">—</b><div class="s" id="wwSub"></div></div>
       <div class="wwi-stat"><b id="wwAbroad">0</b><div class="s">nights abroad</div></div><div class="wwi-stat"><b id="wwCountries">0</b><div class="s">countries</div></div><div class="wwi-stat"><b id="wwMiles">0</b><div class="s">miles</div></div></div>
@@ -2948,7 +2985,7 @@ function startFamilyPaths() {
     bar.querySelectorAll('[data-fg]').forEach(btn => btn.onclick = () => { familyPicked.clear(); membersOf(btn.dataset.fg).forEach(m => familyPicked.add(m)); draw(); });
     $('#fpPlay').onclick = () => { const ids = people.filter(x => familyPicked.has(x.p.id)).map(x => x.p.id); if (!ids.length) return toast('Tick someone to replay.', true); startGroupReplay(ids); };
     $('#fpStop').onclick = () => { stopReplay(); drawMap(); };
-    const b = g.getBounds(); if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [20, 20], paddingBottomRight: [20, bar.offsetHeight + 24] });
+    fitWorld(layerPts(g, [], true), { paddingTopLeft: [20, 20], paddingBottomRight: [20, bar.offsetHeight + 24] }, layerPts(g));
   };
   draw();
 }
@@ -2970,7 +3007,7 @@ function startGroupReplay(ids) {
   const steps = []; legs.forEach(x => { const last = steps[steps.length - 1]; if (last && last.d === x.l.date && !last.legs.some(y => y.who.some(p => x.who.includes(p)))) last.legs.push(x); else steps.push({ d: x.l.date, legs: [x] }); });
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
   const g = L.featureGroup().addTo(map), trails = L.featureGroup().addTo(g), marks = L.featureGroup().addTo(g);
-  map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e)).pad(.1));
+  fitWorld(legs.flatMap(x => x.e), {}, legs.flatMap(x => isFlight(x.l) ? arc(x.e[0], x.e[1], 16) : x.e));
   const where = {}, col = id => personColor(P0(id)), first = id => esc(String(P0(id).name || '').split(' ')[0]);
   // name a bunch of people: a whole group shows as its name ("👥 Family + Jim"), otherwise first names
   const label = (who, d) => { const { groups, rest } = whoGroups(who, d); if (!groups.length) return who.length > 3 ? who.length + ' people' : who.map(first).join(' + ');
