@@ -2133,8 +2133,11 @@ function flyEvents(id) {
   // like the day by day view lists them under "No date yet"
   const legs = orderLegs((X().legsByTrip.get(id) || []).filter(l => isDate(l.date))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
   // the in-transit night of an overnight train or flight is ridden through, not shown as a stop back where it left
+  // So is an in-transit night logged where a flight left from that same day (LAX → Tokyo red-eye logged as a night
+  // "in transit" at Los Angeles): otherwise the replay lands in Tokyo, then flies back across the Pacific to LA.
   const rides = new Set(legs.filter(x => overnightLeg(x.l)).map(x => x.l.date));
-  const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && X().ll[s.place] && !(s.in_transit && rides.has(s.arrive) && daysBetween(s.arrive, s.leave) === 1)).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
+  const leftFrom = s => legs.some(x => x.l.date === s.arrive && x.l.from_place === s.place);
+  const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && X().ll[s.place] && !(s.in_transit && (rides.has(s.arrive) || leftFrom(s)) && daysBetween(s.arrive, s.leave) === 1)).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
   const ev = legs.map(x => ({ kind: 'leg', d: x.l.date || '', ...x })).concat(stays.map(s => ({ kind: 'stay', d: s.arrive, s })))
     .sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.kind === b.kind ? 0 : a.kind === 'leg' ? -1 : 1);
   return { legs, stays, ev };
