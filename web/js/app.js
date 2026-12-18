@@ -1,6 +1,6 @@
 // Miles Traveled — pages, forms and actions.
 import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween, hav, parseLL, groupBy, sum, uniq, pct, newId, sumBy, toast,
-  cachedJson, arc, arcLines, splitDateline, wrapLng, lngWindow, intoWindow, unwrapLine, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
+  cachedJson, arc, arcLines, splitDateline, wrapLng, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
@@ -2760,14 +2760,10 @@ function startReplay() {
   const legs = orderLegs(P.legs.filter(l => isDate(l.date) && inY(l.date) && (!mapOpts.trip || l.trip_id === mapOpts.trip))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
   if (!legs.length) return toast('Nothing to replay yet.', true);
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
-  // the map is laid out so the trips sit together (a Pacific trip is centred on the Pacific), and the plane keeps
-  // flying straight on past the date line instead of jumping from one edge of the map to the other
-  const win = lngWindow(legs.flatMap(x => x.e)), inWin = ll => [ll[0], intoWindow(ll[1], win)];
-  const g = L.featureGroup().addTo(map), plane = L.marker(inWin(legs[0].e[0]), { icon: L.divIcon({ className: 'plane-icon', html: legEmoji(legs[0].l), iconSize: [20, 20] }) }).addTo(g);
+  const g = L.featureGroup().addTo(map), plane = L.marker(legs[0].e[0], { icon: L.divIcon({ className: 'plane-icon', html: legEmoji(legs[0].l), iconSize: [20, 20] }) }).addTo(g);
   const bar = $('#replayBar'); bar.classList.remove('hidden');
   bar.innerHTML = `<div class="grow"><b id="rpDate">—</b><div class="s" id="rpSub"></div></div><div style="text-align:right"><b id="rpMiles">0</b><div class="s">miles</div></div><button id="rpSpeed">1×</button><button id="rpStop">■</button>`;
-  map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e.map(inWin))).pad(.1));
-  let lastEnd = null;
+  map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e)).pad(.1));
   const st = replayState = { stop: false, speed: 1, miles: 0, countries: new Set() };
   $('#rpSpeed').onclick = () => { st.speed = st.speed === 1 ? 4 : st.speed === 4 ? 16 : 1; $('#rpSpeed').textContent = st.speed + '×'; };
   $('#rpStop').onclick = () => { stopReplay(); drawMap(); };
@@ -2775,10 +2771,7 @@ function startReplay() {
   const nextLeg = () => {
     if (st.stop) return;
     if (i >= legs.length) { $('#rpSub').textContent = `Done! ${legs.length} legs, ${st.countries.size} countries.`; return; }
-    const { l, e: [a, b] } = legs[i++], raw = isFlight(l) ? arc(a, b, 40) : groundPoints(l, a, b);
-    // carry on from where the plane is if this leg leaves from there, else start inside the map's window
-    const pts = unwrapLine(raw, lastEnd && Math.abs(wrapLng(lastEnd[1] - a[1])) < 1 && Math.abs(lastEnd[0] - a[0]) < 1 ? lastEnd[1] : intoWindow(a[1], win)), walk = along(pts);
-    lastEnd = pts[pts.length - 1];
+    const { l, e: [a, b] } = legs[i++], pts = isFlight(l) ? arc(a, b, 40) : groundPoints(l, a, b), walk = along(pts);
     const line = L.polyline([pts[0]], { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2, opacity: .85 }).addTo(g);
     const icon = legEmoji(l); if (icon !== st.icon) { st.icon = icon; plane.setIcon(L.divIcon({ className: 'plane-icon', html: icon, iconSize: [20, 20] })); }
     groundCountries(l).forEach(c => st.countries.add(c));
@@ -2788,8 +2781,7 @@ function startReplay() {
     const tick = t => {
       if (st.stop) return;
       const k = Math.min(1, (t - t0) / dur), at = walk(k);
-      line.setLatLngs(walk.upTo(k)); plane.setLatLng(at);
-      if (k === 1 && !map.getBounds().contains(at)) map.panTo(at, { animate: false });
+      line.setLatLngs(splitDateline(walk.upTo(k))); plane.setLatLng([at[0], wrapLng(at[1])]);
       st.miles = m0 + num(l.miles) * k; $('#rpMiles').textContent = fmt(st.miles);
       if (k < 1) requestAnimationFrame(tick); else setTimeout(nextLeg, 60 / st.speed);
     };
@@ -2819,13 +2811,11 @@ function startWhereWasI() {
     if (!i || n.place !== nights[i - 1].place) changes.push(i);
     if (first[n.place] === undefined) first[n.place] = i;
   });
-  // places sit in one 360° window chosen so the date line falls where nothing is (see lngWindow)
-  const win = lngWindow(Object.keys(first).map(p => X().ll[p])), LL = p => { const ll = X().ll[p]; return [ll[0], intoWindow(ll[1], win)]; };
   const g = L.featureGroup().addTo(map);
-  const dots = Object.keys(first).map(p => ({ p, i: first[p], on: null, m: L.circleMarker(LL(p), { radius: 4, color: '#fff', weight: 1, fillColor: '#eda100', fillOpacity: 1 }).bindTooltip(esc(p)) }));
+  const dots = Object.keys(first).map(p => ({ p, i: first[p], on: null, m: L.circleMarker(X().ll[p], { radius: 4, color: '#fff', weight: 1, fillColor: '#eda100', fillOpacity: 1 }).bindTooltip(esc(p)) }));
   const trail = L.polyline([], { color: '#eda100', weight: 2.5, opacity: .8 }).addTo(g);
-  const pin = L.marker(LL(nights[0].place), { icon: L.divIcon({ className: 'wwi-pin', html: '<span></span>', iconSize: [18, 18] }), zIndexOffset: 1000 }).addTo(g);
-  map.fitBounds(L.latLngBounds(dots.map(d => LL(d.p))).pad(.1));
+  const pin = L.marker(X().ll[nights[0].place], { icon: L.divIcon({ className: 'wwi-pin', html: '<span></span>', iconSize: [18, 18] }), zIndexOffset: 1000 }).addTo(g);
+  map.fitBounds(L.latLngBounds(dots.map(d => X().ll[d.p])).pad(.1));
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
   bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="wwDate">—</b><div class="s" id="wwSub"></div></div>
       <div class="wwi-stat"><b id="wwAbroad">0</b><div class="s">nights abroad</div></div><div class="wwi-stat"><b id="wwCountries">0</b><div class="s">countries</div></div><div class="wwi-stat"><b id="wwMiles">0</b><div class="s">miles</div></div></div>
@@ -2833,13 +2823,13 @@ function startWhereWasI() {
   const st = replayState = { stop: false, speed: 1, playing: false, pos: 0, last: -1 };
   const show = i => {
     if (i === st.last) return;
-    const n = nights[i], t = tot[i], ll = LL(n.place), prev = st.last < 0 ? null : LL(nights[st.last].place), moved = !prev || nights[st.last].place !== n.place;
+    const n = nights[i], t = tot[i], ll = X().ll[n.place], prev = st.last < 0 ? null : X().ll[nights[st.last].place], moved = !prev || nights[st.last].place !== n.place;
     st.last = i;
     pin.setLatLng(ll);
     dots.forEach(d => { const on = d.i <= i; if (on !== d.on) { d.on = on; on ? d.m.addTo(g) : g.removeLayer(d.m); } });
     // trail through the last 12 places, found from the list of nights where the place changed
     let lo = 0, hi = changes.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (changes[mid] <= i) lo = mid; else hi = mid - 1; }
-    { const tr = changes.slice(Math.max(0, lo - 11), lo + 1).map(k => X().ll[nights[k].place]).reverse(); trail.setLatLngs(unwrapLine(tr, ll[1]).reverse()); }
+    trail.setLatLngs(splitDateline(changes.slice(Math.max(0, lo - 11), lo + 1).map(k => X().ll[nights[k].place])));
     $('#wwDate').textContent = niceDate(n.d);
     const trip = n.trip && X().trip[n.trip];
     $('#wwSub').textContent = `${n.place}${n.away ? (trip ? ' · ' + trip.name : '') : ' · home'}${n.transit ? ' · in transit' : ''}`;
@@ -2955,10 +2945,7 @@ function startGroupReplay(ids) {
   const steps = []; legs.forEach(x => { const last = steps[steps.length - 1]; if (last && last.d === x.l.date && !last.legs.some(y => y.who.some(p => x.who.includes(p)))) last.legs.push(x); else steps.push({ d: x.l.date, legs: [x] }); });
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
   const g = L.featureGroup().addTo(map), trails = L.featureGroup().addTo(g), marks = L.featureGroup().addTo(g);
-  // one 360° window for the whole replay (a Pacific trip is centred on the Pacific); travelers fly straight on
-  // past the date line instead of jumping from one edge of the map to the other
-  const win = lngWindow(legs.flatMap(x => x.e)), inWin = ll => [ll[0], intoWindow(ll[1], win)];
-  map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e.map(inWin))).pad(.1));
+  map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e)).pad(.1));
   const where = {}, col = id => personColor(P0(id)), first = id => esc(String(P0(id).name || '').split(' ')[0]);
   // name a bunch of people: a whole group shows as its name ("👥 Family + Jim"), otherwise first names
   const label = (who, d) => { const { groups, rest } = whoGroups(who, d); if (!groups.length) return who.length > 3 ? who.length + ' people' : who.map(first).join(' + ');
@@ -2973,7 +2960,7 @@ function startGroupReplay(ids) {
   $('#gpStop').onclick = () => { stopReplay(); drawMap(); };
   $('#gpBack').onclick = () => startFamilyPaths();
   // everyone starts on the map where their first flight or drive leaves from, so their label is there from the start
-  legs.forEach(x => x.who.forEach(id => { if (!where[id]) where[id] = { ll: inWin(x.e[0]), key: x.l.from_place || x.e[0].join(',') }; }));
+  legs.forEach(x => x.who.forEach(id => { if (!where[id]) where[id] = { ll: x.e[0], key: x.l.from_place || x.e[0].join(',') }; }));
   // everyone not moving right now, grouped by where they are. Markers that haven't changed are left alone,
   // so labels stay put instead of blinking off and on at every step.
   const still = new Map();
@@ -2998,19 +2985,17 @@ function startGroupReplay(ids) {
       $('#gpDate').textContent = niceDate(step.d);
       $('#gpSub').innerHTML = step.legs.map(x => `${label(x.who, step.d)}: ${esc(legName(x.l))}`).join(' · ');
       const moving = new Set(step.legs.flatMap(x => x.who)); drawStill(moving, step.d);
-      const anims = step.legs.map(x => { const [a, b] = x.e, raw = isFlight(x.l) ? arc(a, b, 40) : groundPoints(x.l, a, b), w0 = where[x.who[0]];
-        // leave from the copy of this place the traveler is standing on, so nobody hops across the map
-        const pts = unwrapLine(raw, w0 && Math.abs(wrapLng(w0.ll[1] - a[1])) < 1 && Math.abs(w0.ll[0] - a[0]) < 1 ? w0.ll[1] : intoWindow(a[1], win));
-        return { x, end: pts[pts.length - 1], walk: along(pts), line: L.polyline([pts[0]], { color: col(x.who[0]), weight: 2.5, opacity: .8 }).addTo(trails), m: L.marker(pts[0], { icon: dotIcon(x.who, legEmoji(x.l), step.d), zIndexOffset: 600 }).addTo(g) }; });
+      const anims = step.legs.map(x => { const [a, b] = x.e, pts = isFlight(x.l) ? arc(a, b, 40) : groundPoints(x.l, a, b);
+        return { x, walk: along(pts), line: L.polyline([pts[0]], { color: col(x.who[0]), weight: 2.5, opacity: .8 }).addTo(trails), m: L.marker(a, { icon: dotIcon(x.who, legEmoji(x.l), step.d), zIndexOffset: 600 }).addTo(g) }; });
       const miles = Math.max(...step.legs.map(x => num(x.l.miles))), dur = Math.max(260, Math.min(1600, 260 + Math.sqrt(miles) * 12)) / st.speed, t0 = performance.now(), m0 = st.miles, add = sum(step.legs, x => num(x.l.miles));
       const tick = t => {
         if (st.stop) return;
         const k = Math.min(1, (t - t0) / dur);
-        anims.forEach(a => { const at = a.walk(k); a.line.setLatLngs(a.walk.upTo(k)); a.m.setLatLng(at); });
+        anims.forEach(a => { const at = a.walk(k); a.line.setLatLngs(splitDateline(a.walk.upTo(k))); a.m.setLatLng([at[0], wrapLng(at[1])]); });
         st.miles = m0 + add * k; $('#gpMiles').textContent = fmt(st.miles);
         if (k < 1) return requestAnimationFrame(tick);
         // hand the travelers straight back to a still marker where they landed, so their label never disappears
-        anims.forEach(a => { g.removeLayer(a.m); a.x.who.forEach(id => where[id] = { ll: a.end, key: a.x.l.to_place || a.x.e[1].join(',') }); });
+        anims.forEach(a => { g.removeLayer(a.m); a.x.who.forEach(id => where[id] = { ll: a.x.e[1], key: a.x.l.to_place || a.x.e[1].join(',') }); });
         drawStill(new Set(), step.d);
         setTimeout(nextStep, 140 / st.speed);
       };
@@ -3024,7 +3009,7 @@ function startGroupReplay(ids) {
   nextStep();
   mapLayers.replay = g;
 }
-function stopReplay() { if (replayState) { replayState.stop = true; replayState = null; } if (map) { const c = map.getCenter(); if (Math.abs(c.lng) > 180) map.setView(c.wrap(), map.getZoom(), { animate: false }); } const b = $('#replayBar'); if (b) { b.classList.add('hidden'); b.classList.remove('wwi'); } }
+function stopReplay() { if (replayState) { replayState.stop = true; replayState = null; } const b = $('#replayBar'); if (b) { b.classList.add('hidden'); b.classList.remove('wwi'); } }
 
 // ------------------------------------------------------------------ MORE (planning and tools)
 function missingInfo() {
