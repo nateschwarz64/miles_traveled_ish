@@ -9,23 +9,34 @@ export const tileUrl = (base, z, x, y) => `${base}${z}/${y}/${x}`;
 export const MAX_Z = 17;
 // the replay draws up to this many tiles either side of the centre one: enough to fill a wide 4K screen
 export const TILE_SPAN = 12;
-const CONCURRENT = 6, TIMEOUT = 15000, MAX_CACHE = 4000;
+// which zoom level of tiles to use: the one whose tiles come out about their own size (256 px) on screen. Map
+// tiles get smaller the further from the equator, so this counts the latitude in, like a normal web map does
+// (without it, England got tiles at twice the detail anyone can see, four times as many to load).
+export const tileZoom = (scale, lat) => Math.min(MAX_Z, Math.max(0, Math.round(Math.log2(scale * 2 * Math.PI * Math.cos(Math.max(-85, Math.min(85, lat)) * Math.PI / 180) / 256))));
+const CONCURRENT = 8, TIMEOUT = 15000, MAX_CACHE = 6000;
 
 const cache = new Map();   // url -> { im, ok, fin, done }
 export const tileEntry = url => cache.get(url);
+// tiles that don't exist (Esri said no): they count as done, so a wait never hangs on one; a later look tries again
+const gone = new Set();
+// the tiles of the trip playing now: never dropped to make room, or the map would go blank where it was loaded
+export const keepTiles = new Set();
+// is this tile settled (in, missing, or given up on)? The replay waits on this before each part of a trip.
+export const tileSettled = url => { const e = cache.get(url); return e ? e.fin : gone.has(url); };
 export function loadTile(url) {
   let e = cache.get(url);
   if (e) { cache.delete(url); cache.set(url, e); return e.done; }   // most recently wanted goes last (kept longest)
+  gone.delete(url);
   const im = new Image(); im.decoding = 'async';
   e = { im, ok: false, fin: false };
   e.done = new Promise(res => {
     const t = setTimeout(() => { e.fin = true; res(); }, TIMEOUT);
     // decode it now, off the drawing path: decoding a tile the first time it's drawn is what makes a frame hitch
     im.onload = () => { const ok = () => { e.ok = e.fin = true; clearTimeout(t); res(); }; im.decode ? im.decode().then(ok, ok) : ok(); };
-    im.onerror = () => { e.fin = true; clearTimeout(t); cache.delete(url); res(); };   // gone: a later look may try again
+    im.onerror = () => { e.fin = true; clearTimeout(t); cache.delete(url); gone.add(url); res(); };   // gone: a later look may try again
   });
   im.src = url; cache.set(url, e);
-  if (cache.size > MAX_CACHE) for (const [k, v] of cache) { if (cache.size <= MAX_CACHE * .8) break; if (v.fin) cache.delete(k); }
+  if (cache.size > MAX_CACHE) for (const [k, v] of cache) { if (cache.size <= MAX_CACHE * .8) break; if (v.fin && !keepTiles.has(k)) cache.delete(k); }
   return e.done;
 }
 
@@ -57,7 +68,7 @@ export function preloadTiles(urls, { front = false } = {}) {
 export function viewTiles(lon, lat, scale, W, H) {
   const zf = Math.log2(scale * 2 * Math.PI / 256);
   if (zf <= 5.5) return null;
-  const z = Math.min(MAX_Z, Math.max(0, Math.round(zf))), n = 2 ** z, la = Math.max(-85, Math.min(85, lat)) * Math.PI / 180;
+  const z = tileZoom(scale, lat), n = 2 ** z, la = Math.max(-85, Math.min(85, lat)) * Math.PI / 180;
   const fx = (lon + 180) / 360 * n, fy = (1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n;
   const px = Math.max(1, scale * 2 * Math.PI / n * Math.cos(la)), cx = Math.floor(fx), cy = Math.floor(fy);
   // with half a tile to spare at the edges (the globe stretches a little there), as far as the replay draws

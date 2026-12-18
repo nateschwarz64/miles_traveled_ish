@@ -6,7 +6,7 @@ const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
-import { LAYERS, tileUrl, tileEntry, loadTile, preloadTiles, viewTiles, TILE_SPAN } from './tiles.js';
+import { LAYERS, tileUrl, tileZoom, tileEntry, tileSettled, keepTiles, loadTile, preloadTiles, viewTiles, TILE_SPAN } from './tiles.js';
 // Drives and bus rides always count road miles (trains: rail miles) once their route is known, everywhere miles
 // are added up. That beats a straight-line guess ('estimate') and miles typed by hand ('typed') alike. A typed or
 // estimated number only stands while the route is still being looked up, or when there is no road between the ends
@@ -2098,28 +2098,32 @@ function wrapped(year) {
 // short hops, and a postcard for every place you slept. Ends on a summary card.
 // With `life` (the whole-life replay) it plays one trip of many: the life controls stay on screen, pause and
 // speed apply, and instead of the end buttons it shows the trip's totals for a moment and returns.
-// the loading bar over the replay while its satellite tiles load. Resolves once they're all in (or the first
-// ~1,800 for a very long trip; the rest keep loading in order as it plays), when "Start now" is tapped, or on close.
-// It only shows up if loading takes more than a moment.
+// the loading bar over the replay while its satellite tiles load. Before the trip starts it waits for the first
+// ~1,800 tiles (or all of them, for a short trip), and then before each flight, drive or stay it waits again for
+// that part's own tiles, so the bar only goes away once what's about to be on screen is really in (a very long
+// trip pauses on the bar now and then instead of flying over a blank map). "Start now" stops the waiting for the
+// rest of this trip. It only shows up if loading takes more than a moment.
 const FLY_WAIT_MAX = 1800;
-function flyLoad(box, job, st) {
-  const goal = Math.min(job.total, FLY_WAIT_MAX);
-  if (job.done >= goal) return Promise.resolve();
+function flyLoad(box, urls, st, goal = urls.length) {
+  let todo = urls.slice(0, goal).filter(u => !tileSettled(u));
+  const need = todo.length;
+  if (!need || st.noWait || st.stop) return Promise.resolve();
   return new Promise(res => {
     let el = null, gone = false;
-    const finish = () => { if (gone) return; gone = true; clearTimeout(timer); clearInterval(check); job.listeners.delete(tick); if (el) el.remove(); res(); };
+    const finish = () => { if (gone) return; gone = true; clearTimeout(timer); clearInterval(check); if (el) el.remove(); res(); };
     const tick = () => {
-      if (job.done >= goal) return finish();
-      if (el) { const pct = Math.round(job.done / goal * 100); el.querySelector('i').style.width = pct + '%'; el.querySelector('span').textContent = `${pct}%`; }
+      if (st.stop || st.noWait) return finish();
+      todo = todo.filter(u => !tileSettled(u));
+      if (!todo.length) return finish();
+      if (el) { const pct = Math.round((need - todo.length) / need * 100); el.querySelector('i').style.width = pct + '%'; el.querySelector('span').textContent = `${pct}%`; }
     };
     const timer = setTimeout(() => {
       el = document.createElement('div'); el.className = 'fly-load';
       el.innerHTML = `<div>Loading the satellite map <span>0%</span></div><div class="bar"><i></i></div><button class="btn small ghost">Start now</button>`;
-      el.querySelector('button').onclick = e => { e.stopPropagation(); finish(); };
+      el.querySelector('button').onclick = e => { e.stopPropagation(); st.noWait = true; finish(); };
       box.appendChild(el); tick();
     }, 400);
-    const check = setInterval(() => { if (st.stop) finish(); }, 200);
-    job.listeners.add(tick);
+    const check = setInterval(tick, 150);
   });
 }
 
@@ -2165,38 +2169,46 @@ function flyMove(c0, z0, c1, z1, W, R) {
   return { at: k => { const p = i(k); return [gi(d > 1e-12 ? Math.max(0, Math.min(1, p[0] / d)) : 1), W / (R * p[2])]; }, ms: Math.max(600, Math.min(2600, i.duration * .7)) };
 }
 // every satellite tile the replay's camera will look at, in the order it looks at them: it runs the same camera
-// moves as the replay (zoom in to each leg, follow it, pan to each stay, zoom out at the end) without drawing
+// moves as the replay (zoom in to each leg, follow it, pan to each stay, zoom out at the end) without drawing.
+// Returns them all in order (`all`), and per step of the trip (`parts[i]` for ev[i]; the zoom out at the end goes
+// with the last step), so the replay can wait for each part's tiles before it plays it.
 function flyTiles(id, W, H) {
-  const { legs, stays, ev } = flyEvents(id); if (!legs.length && !stays.length) return [];
-  const R = Math.min(W, H) * .42, reduce = flyReduce(), out = new Set(), lookAt = Math.min(W, H) / 4;
-  // while it zooms in or out (a second or so) only the photo layer at every other zoom level, for the middle of
-  // the screen: the level between borrows a blurrier tile from the one further out. That keeps a trip to a few
-  // hundred tiles instead of thousands.
+  const { legs, stays, ev } = flyEvents(id); if (!legs.length && !stays.length) return { all: [], parts: [] };
+  const R = Math.min(W, H) * .42, reduce = flyReduce(), out = new Set(), lookAt = Math.min(W, H) / 4, parts = [];
+  let part = new Set();
+  // while it zooms in or out (a second or so) only the photo layer, at every other zoom level: the level between
+  // borrows a blurrier tile from the one further out. Wherever the camera stops, everything, at its own zoom.
   const see = (c, zoom, passing) => {
-    const v = viewTiles(c[0], c[1], R * zoom, passing ? W / 2 : W, passing ? H / 2 : H); if (!v || (passing && v.z % 2)) return;
-    v.tiles.forEach(([x, y]) => (passing ? LAYERS.slice(0, 1) : LAYERS).forEach(base => out.add(tileUrl(base, v.z, x, y))));
+    const v = viewTiles(c[0], c[1], R * zoom, W, H); if (!v || (passing && v.z % 2)) return;
+    v.tiles.forEach(([x, y]) => (passing ? LAYERS.slice(0, 1) : LAYERS).forEach(base => { const u = tileUrl(base, v.z, x, y); out.add(u); part.add(u); }));
   };
-  // a move from one camera to another: enough steps that the view never jumps more than a quarter screen,
-  // plus a stop at every zoom level passed through
+  // following a leg: enough steps that the view never jumps more than a quarter screen
   const follow = (path, zoom) => {
     const len = Math.max(1, d3.geoLength({ type: 'LineString', coordinates: d3.range(0, 1.0001, .02).map(path) })) * R * zoom;
     d3.range(0, 1.0001, 1 / Math.min(3000, Math.max(8, Math.ceil(len / lookAt)))).forEach(k => see(path(k), zoom, false));
   };
   // a fly-to keeps the screen moving at an even pace, so evenly spaced steps see everything it passes over
-  const move = mv => d3.range(0, 1.0001, 1 / 160).forEach(k => { const [c, z] = mv.at(k); see(c, z, true); });
+  const move = mv => { d3.range(0, 1.0001, 1 / 160).forEach(k => { const [c, z] = mv.at(k); see(c, z, true); }); const [c, z] = mv.at(1); see(c, z, false); };
   let cam = flyLonLat((legs[0] || { e: [X().ll[stays[0].place]] }).e[0]), zoom = 1;
+  const pts = [];
   for (const x of ev) {
+    part = new Set();
     if (x.kind === 'leg') {
       const g = flyLeg(x, !reduce && flyFollow(x), W, H, R);
       if (!reduce) move(flyMove(cam, zoom, g.a, g.zf, W, R));
       zoom = g.zf; follow(g.camAt, zoom); cam = g.b;
+      pts.push(g.a, g.b);
     } else {
       const c = flyLonLat(X().ll[x.s.place]);
-      if (d3.geoDistance(c, cam) > .001) move(flyMove(cam, zoom, c, zoom, W, R));
-      cam = c;
+      if (!reduce && d3.geoDistance(c, cam) > .001) move(flyMove(cam, zoom, c, zoom, W, R));
+      else see(c, zoom, false);
+      cam = c; pts.push(c);
     }
+    parts.push(part);
   }
-  return [...out];
+  // the zoom out to the whole trip at the end
+  if (!reduce && pts.length) move(flyMove(cam, zoom, d3.geoCentroid({ type: 'MultiPoint', coordinates: pts }), 1, W, R));
+  return { all: [...out], parts: parts.map(p => [...p]) };
 }
 
 async function flyover(id, life) {
@@ -2230,7 +2242,7 @@ async function flyover(id, life) {
   const drawTiles = () => {
     const scale = R * zoom, zf = Math.log2(scale * 2 * Math.PI / 256), alpha = Math.max(0, Math.min(1, (zf - 5.5) / 1.5));
     tilesOn = alpha > 0; if (!tilesOn) return;
-    const z = Math.min(17, Math.max(0, Math.round(zf))), n = 2 ** z, lat0 = cam[1] * Math.PI / 180;
+    const z = tileZoom(scale, cam[1]), n = 2 ** z, lat0 = Math.max(-85, Math.min(85, cam[1])) * Math.PI / 180;
     const cx = Math.floor((cam[0] + 180) / 360 * n), cy = Math.floor((1 - Math.log(Math.tan(lat0) + 1 / Math.cos(lat0)) / Math.PI) / 2 * n);
     const px = Math.max(1, scale * 2 * Math.PI / n * Math.cos(lat0)), sx = Math.min(TILE_SPAN, Math.ceil(W / 2 / px) + 1), sy = Math.min(TILE_SPAN, Math.ceil(H / 2 / px) + 1);
     const lon = x => x / n * 360 - 180, lat = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
@@ -2356,12 +2368,19 @@ async function flyover(id, life) {
   // load the satellite map for the whole trip first (a bar shows how far along it is), so it's sharp as it flies.
   // Between trips in the whole-life replay, a title card says which trip this is and how long since the last one
   // while it loads, and once this trip is loaded the next one starts loading behind it.
-  const loaded = flyLoad(box, preloadTiles(flyTiles(id, W, H), { front: true }), st);
+  const tiles = flyTiles(id, W, H);
+  keepTiles.clear(); tiles.all.forEach(u => keepTiles.add(u));
+  preloadTiles(tiles.all, { front: true });
+  const loaded = flyLoad(box, tiles.all, st, Math.max(FLY_WAIT_MAX, (tiles.parts[0] || []).length));
   draw();
   if (life) { card.innerHTML = life.intro(); card.classList.remove('hidden'); await Promise.all([wait(reduce ? 800 : 3000), loaded]); card.classList.add('hidden'); }
   else await loaded;
   if (st.stop) return;
-  if (life && life.list[life.i + 1]) { const next = life.list[life.i + 1].t.id; setTimeout(() => { if (!st.stop) preloadTiles(flyTiles(next, W, H)); }, 500); }
+  // the next trip of the whole-life replay starts loading once this one's tiles are all in (never ahead of them)
+  if (life && life.list[life.i + 1]) {
+    const next = life.list[life.i + 1].t.id;
+    (async () => { while (!st.stop && tiles.all.some(u => !tileSettled(u))) await wait(1000); if (!st.stop) preloadTiles(flyTiles(next, W, H).all); })();
+  }
   const showElev = (e, k) => {
     if (!e) { elevBox.classList.add('hidden'); return; }
     const w = 180, h = 46, lo = Math.min(...e), hi = Math.max(...e), X0 = i => i / (e.length - 1) * w, Y = v => h - 4 - (v - lo) / (hi - lo || 1) * (h - 8);
@@ -2370,12 +2389,14 @@ async function flyover(id, life) {
     elevBox.classList.remove('hidden');
   };
   const showLegPhoto = (x, ph) => { card.classList.add('hidden'); return photoShow([ph], p => ({ title: legName(x.l), sub: niceDate(p.date || x.l.date) + (p.taken_at ? ' · ' + p.taken_at.slice(11, 16) : '') })); };
-  for (const x of ev) {
+  for (const [i, x] of ev.entries()) {
+    if (st.stop) return;
+    await flyLoad(box, tiles.parts[i] || [], st);   // this part's map is in before it plays
     if (st.stop) return;
     if (x.kind === 'leg') {
       const xt = extras[x.l.id], close = !!xt, { a, b, flight, road, walk, gi, zf, camAt } = flyLeg(x, close, W, H, R);
       hud(x.l.date); card.classList.add('hidden');
-      tileZ = Math.min(17, Math.max(0, Math.round(Math.log2(R * zf * 2 * Math.PI / 256))));
+      tileZ = tileZoom(R * zf, (a[1] + b[1]) / 2);
       if (!reduce) { const mv = flyMove(cam, zoom, a, zf, W, R); await anim(Math.max(close ? 1400 : 700, mv.ms), k => { [cam, zoom] = mv.at(k); }); }
       zoom = zf;
       if (xt) await Promise.race([xt.ready, wait(2500)]);
