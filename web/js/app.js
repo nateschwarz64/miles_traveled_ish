@@ -384,9 +384,13 @@ function fitWorld(places, opts = {}, pts = places) {
   let w = Infinity, e = -Infinity, s = Infinity, n = -Infinity;
   places.forEach(p => { const x = into(p[1]); w = Math.min(w, x); e = Math.max(e, x); });
   places.concat(pts).forEach(p => { s = Math.min(s, p[0]); n = Math.max(n, p[0]); });
-  const pad = 24, b = L.latLngBounds([[Math.max(-80, s), w], [Math.min(84, n), e]]);
+  const b = L.latLngBounds([[Math.max(-80, s), w], [Math.min(84, n), e]]);
   if (e - w < .02 && n - s < .02) return map.setView(b.getCenter(), Math.min(12, opts.maxZoom || 12));
-  map.fitBounds(b, Object.assign({ paddingTopLeft: [pad, pad], paddingBottomRight: [pad, pad], maxZoom: 12 }, opts));
+  // a frame later, so a replay's bar along the bottom is drawn by then and nothing is fitted in under it
+  requestAnimationFrame(() => {
+    const bar = $('#replayBar'), under = bar && !bar.classList.contains('hidden') ? bar.offsetHeight + 16 : 0, pad = 24;
+    map.fitBounds(b, Object.assign({ paddingTopLeft: [pad, pad], paddingBottomRight: [pad, pad + under], maxZoom: 12 }, opts));
+  });
 }
 // (the photo map's pins aren't drawn on the side copies, so it fits its own way)
 const refitMap = () => { if (!map) return; if (mapOpts.photos) return drawPhotoMap(true); if (mapFitPts) fitWorld(mapFitPts[0], mapFitOpts, mapFitPts[1]); };
@@ -2923,6 +2927,15 @@ function startWhereWasI() {
 // Family paths: everyone's flights and drives in their own color, with a star wherever two or more of
 // them slept in the same place on the same night (away from a shared home) or rode the same leg.
 const familyPicked = new Set();
+// the people chips can be folded away (▾ / ▴) so the bar is one short line over the map; remembered between visits
+let famFolded = localStorage.getItem('famFolded') === '1';
+function famFoldWire(bar) {
+  bar.classList.toggle('folded', famFolded);
+  bar.querySelectorAll('.fam-fold').forEach(b => b.onclick = () => {
+    famFolded = !famFolded; localStorage.setItem('famFolded', famFolded ? '1' : '0');
+    bar.classList.toggle('folded', famFolded); b.textContent = famFolded ? '▴' : '▾';
+  });
+}
 function startFamilyPaths() {
   leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(startFamilyPaths, 300); return; }
@@ -2978,14 +2991,15 @@ function startFamilyPaths() {
         .bindPopup(`<b>${names}</b><br>${r.together ? 'Traveled together: ' + r.together : esc(r.place)}<br>${r.from ? niceDate(r.from) : ''}${r.to && r.to !== r.from ? ' – ' + niceDate(r.to) : ''}${r.n ? ` · ${r.n} night${r.n === 1 ? '' : 's'}` : ''}`), ll).addTo(g);
     });
     mapLayers.family = g;
-    bar.innerHTML = `<div class="wwi-top"><div class="grow"><b>Family paths</b><div class="s">★ ${runs.length} time${runs.length === 1 ? '' : 's'} your paths crossed</div></div><button id="fpPlay" title="Replay these people together">▶ Replay</button><button id="fpStop">■</button></div>
+    bar.innerHTML = `<div class="wwi-top"><div class="grow"><b>Family paths</b><div class="s">★ ${runs.length} time${runs.length === 1 ? '' : 's'} your paths crossed</div></div><button id="fpPlay" title="Replay these people together">▶ Replay</button><button class="fam-fold" title="Show or hide the people">${famFolded ? '▴' : '▾'}</button><button id="fpStop">■</button></div>
       <div class="fam-chips"><button class="fam-chip quick" data-fq="family" style="--c:var(--gold)">Whole family</button><button class="fam-chip quick" data-fq="none" style="--c:var(--muted)">Clear</button>${D().people.filter(p => p.kind === 'group' && membersOf(p.id).length >= 2).map(p => `<button class="fam-chip quick" data-fg="${esc(p.id)}" style="--c:var(--gold)" title="${esc(membersOf(p.id).map(m => P0(m).name).join(', '))}">👥 ${esc(p.name)}</button>`).join('')}${people.map(x => `<button class="fam-chip ${familyPicked.has(x.p.id) ? 'on' : ''}" data-fp="${esc(x.p.id)}" style="--c:${personColor(x.p)}">${esc(x.p.name)}</button>`).join('')}</div>`;
     bar.querySelectorAll('[data-fp]').forEach(btn => btn.onclick = () => { const id = btn.dataset.fp; familyPicked.has(id) ? familyPicked.delete(id) : familyPicked.add(id); draw(); });
     bar.querySelectorAll('[data-fq]').forEach(btn => btn.onclick = () => { familyPicked.clear(); if (btn.dataset.fq === 'family') people.filter(x => x.p.kind === 'family').forEach(x => familyPicked.add(x.p.id)); draw(); });
     bar.querySelectorAll('[data-fg]').forEach(btn => btn.onclick = () => { familyPicked.clear(); membersOf(btn.dataset.fg).forEach(m => familyPicked.add(m)); draw(); });
     $('#fpPlay').onclick = () => { const ids = people.filter(x => familyPicked.has(x.p.id)).map(x => x.p.id); if (!ids.length) return toast('Tick someone to replay.', true); startGroupReplay(ids); };
     $('#fpStop').onclick = () => { stopReplay(); drawMap(); };
-    fitWorld(layerPts(g, [], true), { paddingTopLeft: [20, 20], paddingBottomRight: [20, bar.offsetHeight + 24] }, layerPts(g));
+    famFoldWire(bar);
+    fitWorld(layerPts(g, [], true), {}, layerPts(g));
   };
   draw();
 }
@@ -3015,12 +3029,13 @@ function startGroupReplay(ids) {
   const dotIcon = (who, emoji, d) => L.divIcon({ className: 'grp-mark', iconSize: null, html: `<span class="grp-pill${whoGroups(who, d).groups.length ? ' whole' : ''}">${emoji ? `<i>${emoji}</i>` : ''}${who.map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${label(who, d)}</em></span>` });
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
   bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="gpDate">—</b><div class="s" id="gpSub"></div></div><div class="wwi-stat"><b id="gpMiles">0</b><div class="s">miles</div></div>
-    <button id="gpSpeed">1×</button><button id="gpBack" title="Back to family paths">↩</button><button id="gpStop">■</button></div>
+    <button id="gpSpeed">1×</button><button id="gpBack" title="Back to family paths">↩</button><button class="fam-fold" title="Show or hide the people">${famFolded ? '▴' : '▾'}</button><button id="gpStop">■</button></div>
     <div class="fam-chips">${ids.map(id => `<span class="fam-chip on" style="--c:${col(id)}">${esc(P0(id).name)}</span>`).join('')}</div>`;
   const st = replayState = { stop: false, speed: 1, miles: 0 };
   $('#gpSpeed').onclick = () => { st.speed = st.speed === 1 ? 4 : st.speed === 4 ? 16 : 1; $('#gpSpeed').textContent = st.speed + '×'; };
   $('#gpStop').onclick = () => { stopReplay(); drawMap(); };
   $('#gpBack').onclick = () => startFamilyPaths();
+  famFoldWire(bar);
   // everyone starts on the map where their first flight or drive leaves from, so their label is there from the start
   legs.forEach(x => x.who.forEach(id => { if (!where[id]) where[id] = { ll: x.e[0], key: x.l.from_place || x.e[0].join(',') }; }));
   // everyone not moving right now, grouped by where they are. Markers that haven't changed are left alone,
@@ -3071,7 +3086,7 @@ function startGroupReplay(ids) {
   nextStep();
   mapLayers.replay = g;
 }
-function stopReplay() { if (replayState) { replayState.stop = true; replayState = null; } const b = $('#replayBar'); if (b) { b.classList.add('hidden'); b.classList.remove('wwi'); } }
+function stopReplay() { if (replayState) { replayState.stop = true; replayState = null; } const b = $('#replayBar'); if (b) { b.classList.add('hidden'); b.classList.remove('wwi', 'folded'); } }
 
 // ------------------------------------------------------------------ MORE (planning and tools)
 function missingInfo() {
