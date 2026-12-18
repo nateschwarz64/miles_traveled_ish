@@ -1,6 +1,6 @@
 // Miles Traveled — pages, forms and actions.
 import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween, hav, parseLL, groupBy, sum, uniq, pct, newId, sumBy, toast,
-  cachedJson, arc, arcLines, splitDateline, wrapLng, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
+  cachedJson, arc, arcLines, splitDateline, wrapLng, unwrapLine, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
@@ -341,7 +341,29 @@ function renderTrips() {
 // how a leg looks on a map: flights blue dashes, drives orange, hikes a green dotted trail
 const legStyle = (l, o = {}) => Object.assign({ color: isFlight(l) ? '#2a78d6' : l.mode === 'Hike' ? '#2f8f4e' : '#eb6834', dashArray: isFlight(l) ? '5 5' : l.mode === 'Hike' ? '2 6' : l.mode === 'Overland' ? '1 7' : null }, o, l.mode === 'Hike' ? { weight: (o.weight || 2.5) + .6, lineCap: 'round' } : {});
 // a leg's line: flights arc, drives follow the road once their route is in (straight until then)
-const legLine = (l, a, b, style) => isFlight(l) ? L.polyline(arcLines(a, b), style) : watchLine(l, a, b, L.polyline(splitDateline(groundPoints(l, a, b)), style));
+// Lines and pins on the big map are drawn on the world copy either side too, so a trip across the Pacific runs
+// all the way across instead of stopping at the date line: wherever you pan, every copy of the world is complete.
+// Bounds (for zooming to fit) count only the middle copy.
+const WORLDS = [-360, 0, 360];
+const worldLatLngs = pts => { const u = unwrapLine(pts); return WORLDS.map(o => u.map(p => [p[0], p[1] + o])); };
+function worldLine(pts, style) {
+  const line = L.polyline([], style);
+  line.setPts = q => { line._mid = unwrapLine(q); return line.setLatLngs(WORLDS.map(o => line._mid.map(p => [p[0], p[1] + o]))); };
+  line.getBounds = () => L.latLngBounds(line._mid.length ? line._mid : [[0, 0]]);
+  return line.setPts(pts);
+}
+// a pin on every world copy, moved, restyled and fitted as one. make(ll) builds one copy
+function worldPin(make, ll) {
+  let mid = [ll[0], wrapLng(ll[1])];
+  const pins = WORLDS.map(o => make([mid[0], mid[1] + o])), g = L.featureGroup(pins);
+  g.getBounds = () => L.latLngBounds([mid, mid]); g.getLatLng = () => L.latLng(mid);
+  // p may run past ±180 (a plane partway across the date line): its copies sit on the matching copies of the line
+  g.setLatLng = p => { mid = [p[0], p[1]]; pins.forEach((m, i) => m.setLatLng([p[0], p[1] + WORLDS[i]])); return g; };
+  g.setIcon = ic => { pins.forEach(m => m.setIcon(ic)); return g; };
+  g.setTooltipContent = c => { pins.forEach(m => m.setTooltipContent(c)); return g; };
+  return g;
+}
+const legLine = (l, a, b, style) => isFlight(l) ? worldLine(arc(a, b), style) : watchLine(l, a, b, worldLine(groundPoints(l, a, b), style));
 function tripDetail(id) {
   if (!X().trip[id]) return toast('Trip not found', true);
   openSheet(() => (X().trip[id] || {}).name || 'Trip', () => tripHtml(id), body => {
@@ -350,8 +372,8 @@ function tripDetail(id) {
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(m);
     const g = L.featureGroup().addTo(m);
     (X().legsByTrip.get(id) || []).forEach(l => { const [a, b] = legEnds(l); if (a && b) legLine(l, a, b, legStyle(l, { weight: 2.5 })).addTo(g); });
-    (X().summitsByTrip.get(id) || []).forEach(x => { const ll = summitLL(x); if (ll) summitMarker(x, ll).addTo(g); });
-    (X().staysByTrip.get(id) || []).forEach(s => { const ll = X().ll[s.place]; if (ll) L.circleMarker(ll, { radius: 5 + Math.min(10, Math.sqrt(daysBetween(s.arrive, s.leave)) * 2), color: '#c8402f', fillOpacity: .7 }).bindTooltip(s.place).addTo(g); });
+    (X().summitsByTrip.get(id) || []).forEach(x => { const ll = summitLL(x); if (ll) worldPin(c => summitMarker(x, c), ll).addTo(g); });
+    (X().staysByTrip.get(id) || []).forEach(s => { const ll = X().ll[s.place]; if (ll) worldPin(c => L.circleMarker(c, { radius: 5 + Math.min(10, Math.sqrt(daysBetween(s.arrive, s.leave)) * 2), color: '#c8402f', fillOpacity: .7 }).bindTooltip(s.place), ll).addTo(g); });
     if (g.getLayers().length) m.fitBounds(g.getBounds().pad(0.2)); else m.setView([30, 0], 1);
     setTimeout(() => m.invalidateSize(), 60);
   });
@@ -2634,8 +2656,8 @@ async function drawMap(fit) {
     Object.entries(counts).forEach(([p, n]) => {
       const ll = X().ll[p]; if (!ll) return;
       const home = P.homes.some(h => h.place === p);
-      L.circleMarker(ll, { radius: Math.min(26, 4 + Math.sqrt(n) * 1.6), color: home ? '#1baf7a' : '#c8402f', weight: 1, fillColor: home ? '#1baf7a' : '#c8402f', fillOpacity: .5 })
-        .bindPopup(`<b>${esc(p)}</b><br>${fmt(n)} night${n === 1 ? '' : 's'}<br><a href="#" data-click="place" data-arg="${esc(p)}">Open</a> · <a href="#" data-click="storyAtPlace" data-arg="${esc(p)}">+ Story</a>`).addTo(g);
+      worldPin(c => L.circleMarker(c, { radius: Math.min(26, 4 + Math.sqrt(n) * 1.6), color: home ? '#1baf7a' : '#c8402f', weight: 1, fillColor: home ? '#1baf7a' : '#c8402f', fillOpacity: .5 })
+        .bindPopup(`<b>${esc(p)}</b><br>${fmt(n)} night${n === 1 ? '' : 's'}<br><a href="#" data-click="place" data-arg="${esc(p)}">Open</a> · <a href="#" data-click="storyAtPlace" data-arg="${esc(p)}">+ Story</a>`), ll).addTo(g);
     });
     mapLayers.slept = g.addTo(map);
   }
@@ -2643,7 +2665,7 @@ async function drawMap(fit) {
     const g = L.featureGroup(), sm = summits(S.focus), done = new Set();
     if (mapOpts.summits) sm.climbed.concat(sm.planned, sm.want).filter(x => (!isDate(x.date) || inY(x.date)) && inT(x.trip_id)).forEach(x => {
       const ll = summitLL(x); if (!ll) return; const f = fourteenerOf(x); if (f && (x.status || 'Climbed') === 'Climbed') done.add(f.name);
-      summitMarker(x, ll).addTo(g);
+      worldPin(c => summitMarker(x, c), ll).addTo(g);
     });
     if (mapOpts.peaksLeft) { sm.climbed.forEach(x => { const f = fourteenerOf(x); if (f) done.add(f.name); });
       FOURTEENERS.filter(p => !done.has(p.name)).forEach(p => L.marker(p.ll, { icon: peakIcon('left') }).bindPopup(`<b>${esc(p.name)}</b><br>${fmt(p.ft)} ft · ${esc(p.range)}<br><a href="#" data-click="newSummitPeak" data-arg="${esc(p.name)}">+ Log it</a>`).addTo(g)); }
@@ -2763,7 +2785,7 @@ function startReplay() {
   const legs = orderLegs(P.legs.filter(l => isDate(l.date) && inY(l.date) && (!mapOpts.trip || l.trip_id === mapOpts.trip))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
   if (!legs.length) return toast('Nothing to replay yet.', true);
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
-  const g = L.featureGroup().addTo(map), plane = L.marker(legs[0].e[0], { icon: L.divIcon({ className: 'plane-icon', html: legEmoji(legs[0].l), iconSize: [20, 20] }) }).addTo(g);
+  const g = L.featureGroup().addTo(map), plane = worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'plane-icon', html: legEmoji(legs[0].l), iconSize: [20, 20] }) }), legs[0].e[0]).addTo(g);
   const bar = $('#replayBar'); bar.classList.remove('hidden');
   bar.innerHTML = `<div class="grow"><b id="rpDate">—</b><div class="s" id="rpSub"></div></div><div style="text-align:right"><b id="rpMiles">0</b><div class="s">miles</div></div><button id="rpSpeed">1×</button><button id="rpStop">■</button>`;
   map.fitBounds(L.latLngBounds(legs.flatMap(x => x.e)).pad(.1));
@@ -2774,8 +2796,8 @@ function startReplay() {
   const nextLeg = () => {
     if (st.stop) return;
     if (i >= legs.length) { $('#rpSub').textContent = `Done! ${legs.length} legs, ${st.countries.size} countries.`; return; }
-    const { l, e: [a, b] } = legs[i++], pts = isFlight(l) ? arc(a, b, 40) : groundPoints(l, a, b), walk = along(pts);
-    const line = L.polyline([pts[0]], { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2, opacity: .85 }).addTo(g);
+    const { l, e: [a, b] } = legs[i++], pts = unwrapLine(isFlight(l) ? arc(a, b, 40) : groundPoints(l, a, b)), walk = along(pts);
+    const line = worldLine([pts[0]], { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2, opacity: .85 }).addTo(g);
     const icon = legEmoji(l); if (icon !== st.icon) { st.icon = icon; plane.setIcon(L.divIcon({ className: 'plane-icon', html: icon, iconSize: [20, 20] })); }
     groundCountries(l).forEach(c => st.countries.add(c));
     $('#rpDate').textContent = niceDate(l.date);
@@ -2784,7 +2806,7 @@ function startReplay() {
     const tick = t => {
       if (st.stop) return;
       const k = Math.min(1, (t - t0) / dur), at = walk(k);
-      line.setLatLngs(splitDateline(walk.upTo(k))); plane.setLatLng([at[0], wrapLng(at[1])]);
+      line.setPts(walk.upTo(k)); plane.setLatLng(at);
       st.miles = m0 + num(l.miles) * k; $('#rpMiles').textContent = fmt(st.miles);
       if (k < 1) requestAnimationFrame(tick); else setTimeout(nextLeg, 60 / st.speed);
     };
@@ -2815,9 +2837,9 @@ function startWhereWasI() {
     if (first[n.place] === undefined) first[n.place] = i;
   });
   const g = L.featureGroup().addTo(map);
-  const dots = Object.keys(first).map(p => ({ p, i: first[p], on: null, m: L.circleMarker(X().ll[p], { radius: 4, color: '#fff', weight: 1, fillColor: '#eda100', fillOpacity: 1 }).bindTooltip(esc(p)) }));
-  const trail = L.polyline([], { color: '#eda100', weight: 2.5, opacity: .8 }).addTo(g);
-  const pin = L.marker(X().ll[nights[0].place], { icon: L.divIcon({ className: 'wwi-pin', html: '<span></span>', iconSize: [18, 18] }), zIndexOffset: 1000 }).addTo(g);
+  const dots = Object.keys(first).map(p => ({ p, i: first[p], on: null, m: worldPin(c => L.circleMarker(c, { radius: 4, color: '#fff', weight: 1, fillColor: '#eda100', fillOpacity: 1 }).bindTooltip(esc(p)), X().ll[p]) }));
+  const trail = worldLine([], { color: '#eda100', weight: 2.5, opacity: .8 }).addTo(g);
+  const pin = worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'wwi-pin', html: '<span></span>', iconSize: [18, 18] }), zIndexOffset: 1000 }), X().ll[nights[0].place]).addTo(g);
   map.fitBounds(L.latLngBounds(dots.map(d => X().ll[d.p])).pad(.1));
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
   bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="wwDate">—</b><div class="s" id="wwSub"></div></div>
@@ -2832,7 +2854,7 @@ function startWhereWasI() {
     dots.forEach(d => { const on = d.i <= i; if (on !== d.on) { d.on = on; on ? d.m.addTo(g) : g.removeLayer(d.m); } });
     // trail through the last 12 places, found from the list of nights where the place changed
     let lo = 0, hi = changes.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (changes[mid] <= i) lo = mid; else hi = mid - 1; }
-    trail.setLatLngs(splitDateline(changes.slice(Math.max(0, lo - 11), lo + 1).map(k => X().ll[nights[k].place])));
+    trail.setPts((changes.slice(Math.max(0, lo - 11), lo + 1).map(k => X().ll[nights[k].place])));
     $('#wwDate').textContent = niceDate(n.d);
     const trip = n.trip && X().trip[n.trip];
     $('#wwSub').textContent = `${n.place}${n.away ? (trip ? ' · ' + trip.name : '') : ' · home'}${n.transit ? ' · in transit' : ''}`;
@@ -2915,8 +2937,8 @@ function startFamilyPaths() {
     runs.forEach(r => {
       const ll = X().ll[r.place]; if (!ll) return;
       const ids = r.ids.split(','), wg = whoGroups(ids, r.from), names = wg.groups.map(p => '👥 ' + esc(p.name)).concat(wg.rest.map(id => esc(P0(id).name))).join(' + ');
-      L.marker(ll, { icon: L.divIcon({ className: 'cross-star', html: '★', iconSize: [18, 18] }), zIndexOffset: 500 })
-        .bindPopup(`<b>${names}</b><br>${r.together ? 'Traveled together: ' + r.together : esc(r.place)}<br>${r.from ? niceDate(r.from) : ''}${r.to && r.to !== r.from ? ' – ' + niceDate(r.to) : ''}${r.n ? ` · ${r.n} night${r.n === 1 ? '' : 's'}` : ''}`).addTo(g);
+      worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'cross-star', html: '★', iconSize: [18, 18] }), zIndexOffset: 500 })
+        .bindPopup(`<b>${names}</b><br>${r.together ? 'Traveled together: ' + r.together : esc(r.place)}<br>${r.from ? niceDate(r.from) : ''}${r.to && r.to !== r.from ? ' – ' + niceDate(r.to) : ''}${r.n ? ` · ${r.n} night${r.n === 1 ? '' : 's'}` : ''}`), ll).addTo(g);
     });
     mapLayers.family = g;
     bar.innerHTML = `<div class="wwi-top"><div class="grow"><b>Family paths</b><div class="s">★ ${runs.length} time${runs.length === 1 ? '' : 's'} your paths crossed</div></div><button id="fpPlay" title="Replay these people together">▶ Replay</button><button id="fpStop">■</button></div>
@@ -2975,7 +2997,7 @@ function startGroupReplay(ids) {
       const sig = a.who.join(',') + '|' + label(a.who, d), old = still.get(k);
       if (old && old.sig === sig) return;
       if (old) { old.marker.setIcon(dotIcon(a.who, null, d)); old.marker.setTooltipContent(a.who.map(id => esc(P0(id).name)).join(', ')); old.sig = sig; return; }
-      still.set(k, { sig, marker: L.marker(a.ll, { icon: dotIcon(a.who, null, d), zIndexOffset: 200 }).bindTooltip(a.who.map(id => esc(P0(id).name)).join(', ')).addTo(marks) });
+      still.set(k, { sig, marker: worldPin(c => L.marker(c, { icon: dotIcon(a.who, null, d), zIndexOffset: 200 }).bindTooltip(a.who.map(id => esc(P0(id).name)).join(', ')), a.ll).addTo(marks) });
     });
   };
   let i = 0, lastD = null;
@@ -2988,13 +3010,13 @@ function startGroupReplay(ids) {
       $('#gpDate').textContent = niceDate(step.d);
       $('#gpSub').innerHTML = step.legs.map(x => `${label(x.who, step.d)}: ${esc(legName(x.l))}`).join(' · ');
       const moving = new Set(step.legs.flatMap(x => x.who)); drawStill(moving, step.d);
-      const anims = step.legs.map(x => { const [a, b] = x.e, pts = isFlight(x.l) ? arc(a, b, 40) : groundPoints(x.l, a, b);
-        return { x, walk: along(pts), line: L.polyline([pts[0]], { color: col(x.who[0]), weight: 2.5, opacity: .8 }).addTo(trails), m: L.marker(a, { icon: dotIcon(x.who, legEmoji(x.l), step.d), zIndexOffset: 600 }).addTo(g) }; });
+      const anims = step.legs.map(x => { const [a, b] = x.e, pts = unwrapLine(isFlight(x.l) ? arc(a, b, 40) : groundPoints(x.l, a, b));
+        return { x, walk: along(pts), line: worldLine([pts[0]], { color: col(x.who[0]), weight: 2.5, opacity: .8 }).addTo(trails), m: worldPin(c => L.marker(c, { icon: dotIcon(x.who, legEmoji(x.l), step.d), zIndexOffset: 600 }), a).addTo(g) }; });
       const miles = Math.max(...step.legs.map(x => num(x.l.miles))), dur = Math.max(260, Math.min(1600, 260 + Math.sqrt(miles) * 12)) / st.speed, t0 = performance.now(), m0 = st.miles, add = sum(step.legs, x => num(x.l.miles));
       const tick = t => {
         if (st.stop) return;
         const k = Math.min(1, (t - t0) / dur);
-        anims.forEach(a => { const at = a.walk(k); a.line.setLatLngs(splitDateline(a.walk.upTo(k))); a.m.setLatLng([at[0], wrapLng(at[1])]); });
+        anims.forEach(a => { const at = a.walk(k); a.line.setPts(a.walk.upTo(k)); a.m.setLatLng(at); });
         st.miles = m0 + add * k; $('#gpMiles').textContent = fmt(st.miles);
         if (k < 1) return requestAnimationFrame(tick);
         // hand the travelers straight back to a still marker where they landed, so their label never disappears
