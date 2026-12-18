@@ -76,6 +76,22 @@ export function splitDateline(pts) {
   return out;
 }
 export const arcLines = (a, b, n) => splitDateline(arc(a, b, n));
+// Where a map of these [lat, lng] points should "start": the seam goes in the widest stretch of longitude with
+// nothing in it, so a Denver–Tokyo trip is drawn across the Pacific in one piece instead of split at the map's edges.
+export function lngWindow(pts) {
+  const xs = [...new Set(pts.map(p => wrapLng(p[1])))].sort((a, b) => a - b);
+  if (!xs.length) return -180;
+  let gap = xs[0] + 360 - xs[xs.length - 1], start = xs[0];
+  for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > gap) { gap = xs[i] - xs[i - 1]; start = xs[i]; }
+  return start;
+}
+// the copy of longitude x that falls in the 360° window starting at `start`
+export const intoWindow = (x, start) => start + ((x - start) % 360 + 360) % 360;
+// a line's points with no jump over 180° between neighbours (the short way round), starting at the copy nearest `ref`
+export function unwrapLine(pts, ref) {
+  let prev = ref === undefined ? (pts[0] || [0, 0])[1] : ref;
+  return pts.map(p => { let x = p[1]; while (x - prev > 180) x -= 360; while (x - prev < -180) x += 360; prev = x; return [p[0], x]; });
+}
 export function arc(a, b, n = 32) {
   const r = Math.PI / 180, [la1, lo1] = [a[0] * r, a[1] * r], [la2, lo2] = [b[0] * r, b[1] * r];
   const d = 2 * Math.asin(Math.sqrt(Math.sin((la2 - la1) / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin((lo2 - lo1) / 2) ** 2));
