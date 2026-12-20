@@ -273,6 +273,7 @@ function badges(P) {
   const perTrip = P.trips.map(t => tripCountries(t.id).length), n = nerd(P);
   const b = (e, nm, d, done, prog) => ({ e, n: nm, d, done: !!done, prog });
   const stories = D().stories.filter(s => s.author === P.id || has(s, P.id)).length;
+  const tds = travelDays(P.legs).filter(realDay), maxH = Math.max(0, ...tds.map(t => t.hours)), maxL = Math.max(0, ...tds.map(t => t.legs.length));
   return [
     b('🧳', 'First trip', 'Took a trip', P.trips.length), b('🛂', 'Stamped', 'A night abroad', P.nightsAbroad > 0),
     b('🌍', '5 countries', '', c >= 5, `${c}/5`), b('🗺️', '10 countries', '', c >= 10, `${c}/10`), b('🧭', '25 countries', '', c >= 25, `${c}/25`), b('🏆', '50 countries', '', c >= 50, `${c}/50`),
@@ -281,7 +282,8 @@ function badges(P) {
     b('🌎', 'Around the world', '24,901 mi', P.miles >= EARTH), b('🔁', '10 laps', '249,010 mi', P.miles >= EARTH * 10),
     b('🌕', 'To the Moon', '238,900 mi', P.miles >= MOON), b('💫', 'Half a million', 'miles', P.miles >= 5e5, `${fmt(P.miles / 1000)}k`), b('🚀', 'Millionaire', '1,000,000 mi', P.miles >= 1e6),
     b('✈️', '50 flights', '', P.flights.length >= 50), b('🛫', '100 flights', '', P.flights.length >= 100), b('🛬', '250 flights', '', P.flights.length >= 250, `${P.flights.length}/250`),
-    b('🕰️', 'Long haul', '5,000+ mile flight', longest >= 5000), b('💺', 'Fancy', 'Flew first class', P.legs.some(l => l.class === 'First')),
+    b('🕰️', 'Long haul', '5,000+ mile flight', longest >= 5000),
+    b('🥱', 'Marathon travel day', '20+ hours door to door', maxH >= 20, `${fmt1(maxH)} h`), b('🔗', 'Connector', '4 legs in one travel day', maxL >= 4, `${maxL}/4`), b('🌙', 'Slept in transit', 'A layover night or red-eye', tds.some(t => t.layNights) || P.legs.some(overnightLeg)), b('💺', 'Fancy', 'Flew first class', P.legs.some(l => l.class === 'First')),
     b('🧭', 'Equator', 'Crossed it', n.equator > 0), b('📅', 'Dateline', 'Crossed it', n.dateline > 0), b('🔤', 'Airport alphabet', '13 letters', n.letters.length >= 13, `${n.letters.length}/26`),
     b('🏠', 'Year abroad', '365 nights abroad', P.nightsAbroad >= 365), b('🧳', 'Expat', 'Lived abroad', P.homes.some(h => X().countryOf(h.place) && X().countryOf(h.place) !== 'United States')),
     b('🎒', 'Globetrotter', '5 countries, 1 trip', Math.max(0, ...perTrip) >= 5), b('🚗', 'Road warrior', '10,000 road mi', P.roadMiles >= 10000, `${fmt(P.roadMiles)}`),
@@ -578,6 +580,7 @@ function tripHtml(id) {
     ${(X().summitsByTrip.get(id) || []).length ? `<div class="section"><h3>Summits (${(X().summitsByTrip.get(id) || []).length})</h3></div><div class="card list">${(X().summitsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1).map(summitRow).join('')}</div>` : ''}
     <div class="section"><h3>Route</h3><span class="small muted">${legs.length} flights, drives and hikes · ${fmt(nightsN)} nights</span></div>
     ${routeHtml(id)}
+    ${(() => { const td = travelDays(X().legsByTrip.get(id) || []); return td.length ? `<div class="section"><h3>Travel days</h3><span class="kicker">${td.length}</span></div><div class="card list">${td.map(t => `<div class="item"><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}</div></div><b class="mono">${t.hours ? (t.est ? '~' : '') + fmt1(t.hours) + ' h' : ''}</b></div>`).join('')}</div>` : ''; })()}
     ${t.status === 'Planned' || (t.start_date && t.start_date >= S.today) ? `<div class="section"><h3>Packing list</h3><span class="small muted">${checked.size}/${pack.length}</span></div>
     <div class="card">${pack.map(p => `<label class="check"><input type="checkbox" data-change="pack" data-trip="${esc(id)}" data-item="${esc(p.id)}" ${checked.has(p.id) ? 'checked' : ''}> ${esc(p.item)} <span class="tiny muted">${esc(p.category || '')}</span></label>`).join('')}</div>` : ''}
     <div style="margin-top:20px"><button class="btn small danger" data-click="deleteTrip" data-arg="${esc(id)}">Delete trip</button></div>`;
@@ -1982,6 +1985,9 @@ function renderStats() {
     ${(() => { const h = hoursByMode(Y.legs); return h.rows.length ? `<div class="section"><h2>Hours on the move</h2><span class="kicker">${fmt(h.total)} h · ${fmt1(h.total / 24)} days</span></div>
     <div class="card">${bars(h.rows.map(r => [r.icon + ' ' + r.mode, r.hours, r]), { f: (v, r) => `${r[2].est ? '~' : ''}${fmt(v)} h` })}
       <p class="tiny muted" style="margin:8px 0 0">${h.rows.filter(r => r.est).length ? '~ = estimated from miles at typical speeds (plane 500 mph + 30 min taxiing, car 50, bus 35, train 40, boat 15, overland 25, hiking 1.5). ' : ''}${h.timed ? `${h.timed} hike${h.timed === 1 ? ' uses' : 's use'} the logged time. ` : ''}${h.noMiles ? `${h.noMiles} leg${h.noMiles === 1 ? '' : 's'} with no miles left out.` : ''}</p></div>` : ''; })()}
+    ${(() => { const td = travelDays(Y.legs).filter(realDay).sort((a, b) => b.hours - a.hours).slice(0, 10); return td.length ? `<div class="section"><h2>🏆 Longest travel days</h2><span class="kicker">door to door, ~hours</span></div>
+    <div class="card list">${td.map((t, i) => `<div class="item tap" data-click="trip" data-arg="${esc(t.trip_id)}"><span style="font-size:${i < 3 ? 22 : 15}px;min-width:28px;text-align:center">${['🥇', '🥈', '🥉'][i] || '#' + (i + 1)}</span><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}${t.trip_id && X().trip[t.trip_id] ? ' · ' + esc(X().trip[t.trip_id].name) : ''}</div></div><b class="mono">${t.est ? '~' : ''}${fmt1(t.hours)} h</b></div>`).join('')}
+      <p class="tiny muted" style="margin:8px 0 0">A travel day is every leg it took to get to the next place, back to back, through connections and layover nights. Hours are on the move (miles at typical speeds, like Hours on the move) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours. A drive or boat trip over ${GROUND_DAY_H} h logged as one leg was probably several days, so it's left out.</p></div>` : ''; })()}
     ${y === 'All' ? `
     <div class="section"><h2>Nerd corner</h2><span class="kicker">🤓</span></div>
     <div class="nerd">
@@ -2050,6 +2056,42 @@ function hoursByMode(legs) {
   const rows = Object.values(m).filter(r => r.hours >= 0.05).map(r => Object.assign(r, { mode: names[r.mode] })).sort((a, b) => b.hours - a.hours);
   return { rows, total: sum(rows, r => r.hours), timed, noMiles };
 }
+// one flight or drive's hours: a hike's logged time, else its miles at typical speeds (+30 min taxiing for a flight)
+function legHours(l) {
+  const t = l.mode === 'Hike' && /(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?\b(?:\s*(\d+)\s*m)?/i.exec(String(l.notes || ''));
+  if (t) return Number(t[1]) + (Number(t[2]) || 0) / 60;
+  const mi = num(l.miles), mode = MODE_MPH[l.mode] ? l.mode : 'Car';
+  return mi ? mi / MODE_MPH[mode] + (mode === 'Flight' ? 0.5 : 0) : 0;
+}
+// Travel days: every flight, drive, train or bus it took to get to the next place, back to back. Legs on one trip
+// join when the next one leaves from where the last one got to, the same day it got there, or after only
+// layover (in-transit) nights there. Nothing is stored: they're worked out from the legs and nights already logged.
+const CONNECT_H = 1.5, GROUND_DAY_H = 18;
+// for awards: a drive or boat logged as one leg but too long for one day (a 3-day road trip home) isn't a travel day
+const realDay = t => t.hours > 0 && t.ground <= GROUND_DAY_H;
+function travelDays(legs) {
+  const out = [], arr = l => isDate(l.end_date) && l.end_date > l.date ? l.end_date : l.date;
+  const transitNight = (tid, place, d) => (X().staysByTrip.get(tid) || []).some(s => s.in_transit && s.arrive <= d && d < s.leave && samePlace(s.place, place));
+  groupBy(legs.filter(l => isDate(l.date)), l => l.trip_id || '').forEach((ls, tid) => {
+    let cur = null;
+    orderLegs(ls).forEach(l => {
+      const p = cur && cur.legs[cur.legs.length - 1], a = p && arr(p), gap = p ? daysBetween(a, l.date) : -1;
+      const joins = p && samePlace(p.to_place, l.from_place) && gap >= 0 && gap <= 7 && (!gap || Array.from({ length: gap }, (_, k) => addDays(a, k)).every(d => transitNight(tid, p.to_place, d)));
+      if (joins) { cur.legs.push(l); cur.layNights += gap; if (!gap) cur.connections++; }
+      else out.push(cur = { trip_id: tid, legs: [l], layNights: 0, connections: 0 });
+    });
+  });
+  return out.map(t => {
+    const f = t.legs[0], z = t.legs[t.legs.length - 1], moving = sum(t.legs, legHours);
+    return Object.assign(t, { id: f.id, from: f.from_place, to: z.to_place, start: f.date, end: arr(z), miles: sum(t.legs, l => num(l.miles)), moving,
+      hours: moving + t.connections * CONNECT_H, ground: sum(t.legs.filter(l => !isFlight(l)), legHours), est: t.legs.some(l => !(l.mode === 'Hike' && /\d\s*h/i.test(l.notes || ''))),
+      chain: [f.from_place].concat(t.legs.map(l => l.to_place)).map(p => String(p || '?').split(',')[0]), codes: f.from_airport && t.legs.every(isFlight) ? [f.from_airport].concat(t.legs.map(l => l.to_airport)) : null });
+  });
+}
+const tdRoute = t => esc((t.codes && t.codes.every(Boolean) ? t.codes : t.chain).join(' → '));
+const tdWhen = t => niceDate(t.start) + (t.end !== t.start ? ' – ' + niceDate(t.end) : '');
+const tdIcons = t => uniq(t.legs.map(legIcon)).join('');
+const tdSub = t => `${tdWhen(t)} · ${t.legs.length} leg${t.legs.length === 1 ? '' : 's'}${t.layNights ? ` · ${t.layNights} layover night${t.layNights === 1 ? '' : 's'}` : ''} · ${fmt(t.miles)} mi`;
 const nerdCard = (big, label, sub) => `<div class="card"><b>${big}</b><div class="t" style="font-weight:600">${label}</div><div class="s">${sub}</div></div>`;
 function firstVisits(P) {
   const m = {};
@@ -2091,6 +2133,10 @@ function records(P) {
   const st = best(P.stays, s => daysBetween(s.arrive, s.leave)); if (st) out.push({ label: 'Longest stay in one place', sub: `${st.place} · ${(X().trip[st.trip_id] || {}).name || ''}`, value: daysBetween(st.arrive, st.leave) + ' nights' });
   const lf = best(P.flights, l => num(l.miles)); if (lf) out.push({ label: 'Longest flight', sub: `${lf.name} · ${niceDate(lf.date)}`, value: fmt(lf.miles) + ' mi' });
   const rd = best(P.legs.filter(l => !isFlight(l)), l => num(l.miles)); if (rd) out.push({ label: 'Longest drive', sub: `${rd.name || rd.to_place} · ${niceDate(rd.date)}`, value: fmt(rd.miles) + ' mi' });
+  const tds = travelDays(P.legs).filter(realDay);
+  const td = best(tds, t => t.hours); if (td && td.hours) out.push({ label: 'Longest travel day', sub: `${(td.codes && td.codes.every(Boolean) ? td.codes : td.chain).join(' → ')} · ${niceDate(td.start)}`, value: '~' + fmt1(td.hours) + ' h' });
+  const tl = best(tds, t => t.legs.length * 1000 + t.hours); if (tl && tl.legs.length > 1) out.push({ label: 'Most legs in one travel day', sub: `${(tl.codes && tl.codes.every(Boolean) ? tl.codes : tl.chain).join(' → ')} · ${niceDate(tl.start)}`, value: tl.legs.length });
+  const tm = best(tds, t => t.miles); if (tm && tm.miles) out.push({ label: 'Most miles in one travel day', sub: `${(tm.codes && tm.codes.every(Boolean) ? tm.codes : tm.chain).join(' → ')} · ${niceDate(tm.start)}`, value: fmt(tm.miles) + ' mi' });
   const fy = sumBy(P.flights.filter(l => isDate(l.date)), l => l.date.slice(0, 4), () => 1)[0]; if (fy) out.push({ label: 'Most flights in a year', sub: fy[0], value: fy[1] });
   const my = sumBy(P.legs.filter(l => isDate(l.date)), l => l.date.slice(0, 4), l => l.miles)[0]; if (my) out.push({ label: 'Most miles in a year', sub: my[0], value: fmt(my[1]) + ' mi' });
   const ap = sumBy(P.flights.flatMap(l => [l.from_airport, l.to_airport]).filter(Boolean).map(x => ({ x })), o => o.x, () => 1)[0]; if (ap) out.push({ label: 'Most-used airport', sub: (X().airport[ap[0]] || {}).name || '', value: `${ap[0]} · ${ap[1]}×` });
