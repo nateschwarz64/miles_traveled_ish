@@ -101,12 +101,42 @@ function renderPage() {
 }
 function after(root) { hydrateImages(root); fillStamps(root); root.querySelectorAll('.bar > i[data-w]').forEach(i => onVisible(i, () => i.style.width = i.dataset.w + '%')); }
 function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage(); queueRoutes(); }
+// The top bar shows only who you're viewing as. Tap it for the "View as" sheet: search, family side,
+// and every family profile grouped by household.
 function renderWho() {
-  const fam = X().family, sw = X().twoSides ? `<select class="side-pick" data-change="side" title="Which side of the family">${[['1', X().sideNames[1]], ['2', X().sideNames[2]], ['all', 'Everyone']].map(([k, v]) => `<option value="${k}" ${S.side === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : '';
-  const btn = p => `<button class="${p.id === S.focus ? 'on' : ''}" data-click="focus" data-arg="${esc(p.id)}" title="${esc(p.name)}">${avatar(p, 30)}<span class="who-n">${esc(String(p.name || '').split(' ')[0])}</span></button>`;
-  const cl = X().familyClusters || [{ label: '', people: fam }];
-  $('#whoBar').innerHTML = sw + (fam.length > 1 ? cl.length > 1 ? cl.map(c => `<div class="who-fam"><span class="who-fl" title="${esc(c.label)}">${esc(c.label)}</span><div class="who-fp">${c.people.map(btn).join('')}</div></div>`).join('') : fam.map(btn).join('') : '');
+  const fam = X().family, f = S.focus && P0(S.focus);
+  $('#whoBar').innerHTML = f && (fam.length > 1 || X().twoSides) ? `<button class="who-pill" data-click="pickWho" aria-label="Viewing as ${esc(f.name)}. Switch person">${avatar(f, 28)}<span>${esc(String(f.name || '').split(' ')[0])}</span><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 3.5l3 3 3-3"/></svg></button>` : '';
   hydrateImages($('#whoBar'));
+}
+function setSide(v) {
+  S.side = v; try { localStorage.setItem('side', v); } catch (err) {}
+  derive(); if (!X().onSide(S.focus)) S.focus = (S.me && X().onSide(S.me.id) ? S.me : X().family[0] || S.me).id;
+  refresh();
+}
+function whoSheetHtml() {
+  const cl = X().familyClusters || [{ label: '', people: X().family }], n = X().family.length;
+  const sides = X().twoSides ? `<div class="who-sides">${[['all', 'Everyone'], ['1', X().sideNames[1]], ['2', X().sideNames[2]]].map(([k, v]) => `<button type="button" class="${S.side === k ? 'on' : ''}" data-click="whoSide" data-arg="${k}">${esc(v)}</button>`).join('')}</div>` : '';
+  const btn = p => `<button type="button" class="who-face${p.id === S.focus ? ' on' : ''}" data-click="focus" data-arg="${esc(p.id)}" data-name="${esc(String(p.name || '').toLowerCase())}">${avatar(p, 44)}<span>${esc(String(p.name || '').split(' ')[0])}</span></button>`;
+  return `<div class="who-sheet">
+    ${n > 6 ? `<input id="whoQ" type="search" placeholder="Find someone" autocomplete="off">` : ''}
+    ${sides}
+    ${cl.map(c => `<div class="who-group">${c.label ? `<h4>${esc(c.label)}</h4>` : ''}<div class="who-grid">${c.people.map(btn).join('')}</div></div>`).join('')}
+    <p class="small muted" id="whoNone" style="display:none">Nobody by that name.</p>
+  </div>`;
+}
+function pickWho() {
+  openSheet(() => `View as… (${X().family.length})`, whoSheetHtml, body => {
+    const q = body.querySelector('#whoQ'); if (!q) return;
+    q.oninput = () => {
+      const t = q.value.trim().toLowerCase(); let any = false;
+      body.querySelectorAll('.who-group').forEach(g => {
+        let shown = 0; g.querySelectorAll('.who-face').forEach(b => { const on = !t || b.dataset.name.includes(t); b.style.display = on ? '' : 'none'; shown += on; });
+        g.style.display = shown ? '' : 'none'; any = any || shown > 0;
+      });
+      body.querySelector('#whoNone').style.display = any ? 'none' : '';
+    };
+    q.onkeydown = e => { if (e.key === 'Enter') { const b = [...body.querySelectorAll('.who-face')].find(x => x.style.display !== 'none'); if (b) b.click(); } };
+  });
 }
 
 // ------------------------------------------------------------------ sheets (modal stack with back)
@@ -3402,7 +3432,7 @@ const ACTIONS = {
   mergePlace: a => submit(async () => { const v = $('#mergeTo').value.trim(); if (!v) throw new Error('Type the right place.'); const to = await placeFor(v); if (!to) return; const n = placeUses(a); await mergePlace(a, to); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${to}`); closeSheet(); refresh(); }),
   deletePlace: a => { if (placeUses(a)) return toast('Something still uses this place.', true); confirmDel('places', a, a); },
   saveSides: () => submit(async () => { const f = readForm($('#sidesF')); await save('app_settings', { key: 'side_names', value: JSON.stringify({ 1: f.s1 || 'Side 1', 2: f.s2 || 'Side 2' }) }); toast('Saved'); refresh(); }),
-  go: a => { closeAll(); go(a); }, focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
+  go: a => { closeAll(); go(a); }, pickWho, whoSide: a => setSide(a), focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
   more: () => moreSheet(), addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
@@ -3475,7 +3505,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.group) tickGroup(el);
-  if (el.dataset.change === 'side') { S.side = el.value; try { localStorage.setItem('side', el.value); } catch (err) {} derive(); if (!X().onSide(S.focus)) S.focus = (S.me && X().onSide(S.me.id) ? S.me : X().family[0] || S.me).id; refresh(); }
+  if (el.dataset.change === 'side') setSide(el.value);
   if (el.dataset.change === 'pack') submit(async () => {
     const ex = D().packing_checks.find(c => c.trip_id === el.dataset.trip && c.item_id === el.dataset.item);
     if (el.checked && !ex) await save('packing_checks', { id: newId(), trip_id: el.dataset.trip, item_id: el.dataset.item });
