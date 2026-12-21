@@ -610,7 +610,7 @@ function tripHtml(id) {
     ${(X().summitsByTrip.get(id) || []).length ? `<div class="section"><h3>Summits (${(X().summitsByTrip.get(id) || []).length})</h3></div><div class="card list">${(X().summitsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1).map(summitRow).join('')}</div>` : ''}
     <div class="section"><h3>Route</h3><span class="small muted">${legs.length} flights, drives and hikes · ${fmt(nightsN)} nights</span></div>
     ${routeHtml(id)}
-    ${(() => { const td = travelDays(X().legsByTrip.get(id) || []); return td.length ? `<div class="section"><h3>Travel days</h3><span class="kicker">${td.length}</span></div><div class="card list">${td.map(t => `<div class="item"><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}</div></div><b class="mono">${t.hours ? (t.est ? '~' : '') + fmt1(t.hours) + ' h' : ''}</b></div>`).join('')}</div>` : ''; })()}
+    ${(() => { const td = travelDays(X().legsByTrip.get(id) || []); return td.length ? `<div class="section"><h3>Travel days</h3><span class="kicker">${td.length}</span></div><div class="card list">${td.map(t => `<div class="item tap" data-click="travelDay" data-arg="${esc(t.id)}"><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}</div></div><b class="mono">${t.hours ? (t.est ? '~' : '') + fmt1(t.hours) + ' h' : ''}</b><span class="icon">›</span></div>`).join('')}</div>` : ''; })()}
     ${t.status === 'Planned' || (t.start_date && t.start_date >= S.today) ? `<div class="section"><h3>Packing list</h3><span class="small muted">${checked.size}/${pack.length}</span></div>
     <div class="card">${pack.map(p => `<label class="check"><input type="checkbox" data-change="pack" data-trip="${esc(id)}" data-item="${esc(p.id)}" ${checked.has(p.id) ? 'checked' : ''}> ${esc(p.item)} <span class="tiny muted">${esc(p.category || '')}</span></label>`).join('')}</div>` : ''}
     <div style="margin-top:20px"><button class="btn small danger" data-click="deleteTrip" data-arg="${esc(id)}">Delete trip</button></div>`;
@@ -652,14 +652,30 @@ function routeHtml(id) {
   const row = x => {
     if (x.kind === 'start') return x.place ? `<div class="stop start"><span class="dot">●</span><div class="grow"><b>${esc(x.place)}</b><div class="s">Start${x.date ? ' · ' + niceDate(x.date) : ''}</div></div></div>` : '';
     if (x.kind === 'gap') return `<div class="stop gap"><span class="dot">⚠</span><div class="grow"><div class="s">Nothing logged from ${esc(x.from)} to ${esc(x.to)}</div></div><button class="btn small ghost" data-click="fillGap" data-arg="${esc([id, x.from, x.to, x.date || ''].join('|'))}">+ Add</button></div>`;
-    const l = x.leg, n = nights(x.stay);
-    return `${l ? `<div class="hop"><span class="dot">${legIcon(l)}</span><div class="grow tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="small">${esc(l.mode === 'Flight' && l.from_airport ? `${l.from_airport} → ${l.to_airport}` : l.mode)}${l.flight_no ? ' ' + esc(l.flight_no) : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) : ''}</span></div>
-        ${x.sameDay ? `<button class="icon small" title="Earlier" data-click="moveLeg" data-arg="${esc(l.id)}|-1">↑</button>` : ''}${x.nextSameDay ? `<button class="icon small" title="Later" data-click="moveLeg" data-arg="${esc(l.id)}|1">↓</button>` : ''}</div>` : ''}
-      <div class="stop"><span class="dot">${n ? '🛏' : '○'}</span><div class="grow tap" data-click="dayNight" data-arg="${esc(id + '|' + (x.stay ? x.stay.arrive : x.date))}"><b>${esc(x.place || '?')}</b>
+    return hopRow(x) + stopRow(x);
+  };
+  const hopRow = x => {
+    const l = x.leg; return `${l ? `<div class="hop"><span class="dot">${legIcon(l)}</span><div class="grow tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="small">${esc(l.mode === 'Flight' && l.from_airport ? `${l.from_airport} → ${l.to_airport}` : l.mode)}${l.flight_no ? ' ' + esc(l.flight_no) : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) : ''}</span></div>
+        ${x.sameDay ? `<button class="icon small" title="Earlier" data-click="moveLeg" data-arg="${esc(l.id)}|-1">↑</button>` : ''}${x.nextSameDay ? `<button class="icon small" title="Later" data-click="moveLeg" data-arg="${esc(l.id)}|1">↓</button>` : ''}</div>` : ''}`;
+  };
+  const stopRow = x => {
+    const n = nights(x.stay); return `<div class="stop"><span class="dot">${n ? '🛏' : '○'}</span><div class="grow tap" data-click="dayNight" data-arg="${esc(id + '|' + (x.stay ? x.stay.arrive : x.date))}"><b>${esc(x.place || '?')}</b>
         <div class="s">${niceDate(x.stay ? x.stay.arrive : x.date) || 'no date'} · ${n ? `${n} night${n === 1 ? '' : 's'}` : 'passed through'}${x.stay && x.stay.in_transit ? ' · layover' : ''}${x.stay && x.stay.confidence && x.stay.confidence !== 'Exact' ? ' · ' + esc(x.stay.confidence.toLowerCase()) : ''}</div></div>${faces(((x.stay || x.leg || {}).ownPeople || []).filter(p => p !== S.focus), 20, 3)}</div>`;
   };
+  // each travel day gets its own box: every leg and connection to the next place, with the place you stayed after it
+  const tds = travelDays(X().legsByTrip.get(id) || []), tdOf = new Map(); tds.forEach(t => t.legs.forEach(l => tdOf.set(l.id, t)));
+  let html = '', open = null;
+  const close = () => { if (open) { html += '</div>'; open = null; } };
+  stops.forEach(x => {
+    const t = x.kind === 'stop' && x.leg && tdOf.get(x.leg.id);
+    if (!t) { close(); html += row(x); return; }
+    if (open !== t) { close(); open = t; html += `<div class="td-block"><div class="td-head tap" data-click="travelDay" data-arg="${esc(t.id)}"><span>🧳 <b>Travel day</b> · ${tdWhen(t)}</span><span class="s">${t.legs.length} leg${t.legs.length === 1 ? '' : 's'}${t.layNights ? ` · ${t.layNights} layover night${t.layNights === 1 ? '' : 's'}` : ''}${t.hours ? ` · ${t.est ? '~' : ''}${fmt1(t.hours)} h` : ''} ›</span></div>`; }
+    html += hopRow(x);
+    if (x.leg.id === t.legs[t.legs.length - 1].id) { close(); html += stopRow(x); } else html += stopRow(x);
+  });
+  close();
   const home = tripHome(id, last.date);
-  return `<div class="card route">${stops.map(row).join('') || '<div class="empty">No stops yet. Add the first place you went.</div>'}
+  return `<div class="card route">${html || '<div class="empty">No stops yet. Add the first place you went.</div>'}
     <div class="row wrap" style="gap:8px;margin-top:10px">${stops.filter(x => x.kind === 'stop').length ? `<button class="btn small" data-click="nextStop" data-arg="${esc(id)}">＋ Another place</button>` : `<button class="btn small" data-click="travelOut" data-arg="${esc(id)}">🛫 Add travel out</button>`}${home && !samePlace(last.place, home) && stops.length > 1 ? `<button class="btn small" data-click="backHome" data-arg="${esc(id)}">🏠 Add travel back</button>` : ''}</div>
     <p class="tiny muted" style="margin:8px 0 0">Tap a stop to change its nights, or a ✈︎/🚗 line to edit that flight or drive.</p></div>
     ${undated.length ? `<div class="section"><h3>No date yet</h3></div><div class="card list">${undated.map(l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">${legIcon(l)} ${esc(legName(l))}</div></div><span class="icon">✎</span></div>`).join('')}</div>` : ''}`;
@@ -2014,7 +2030,7 @@ function renderStats() {
     <div class="card">${bars(h.rows.map(r => [r.icon + ' ' + r.mode, r.hours, r]), { f: (v, r) => `${r[2].est ? '~' : ''}${fmt(v)} h` })}
       <p class="tiny muted" style="margin:8px 0 0">${h.rows.filter(r => r.est).length ? '~ = estimated from miles at typical speeds (plane 500 mph + 30 min taxiing, car 50, bus 35, train 40, boat 15, overland 25, hiking 1.5). ' : ''}${h.timed ? `${h.timed} hike${h.timed === 1 ? ' uses' : 's use'} the logged time. ` : ''}${h.noMiles ? `${h.noMiles} leg${h.noMiles === 1 ? '' : 's'} with no miles left out.` : ''}</p></div>` : ''; })()}
     ${(() => { const td = travelDays(Y.legs).filter(realDay).sort((a, b) => b.hours - a.hours).slice(0, 10); return td.length ? `<div class="section"><h2>🏆 Longest travel days</h2><span class="kicker">door to door, ~hours</span></div>
-    <div class="card list">${td.map((t, i) => `<div class="item tap" data-click="trip" data-arg="${esc(t.trip_id)}"><span style="font-size:${i < 3 ? 22 : 15}px;min-width:28px;text-align:center">${['🥇', '🥈', '🥉'][i] || '#' + (i + 1)}</span><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}${t.trip_id && X().trip[t.trip_id] ? ' · ' + esc(X().trip[t.trip_id].name) : ''}</div></div><b class="mono">${t.est ? '~' : ''}${fmt1(t.hours)} h</b></div>`).join('')}
+    <div class="card list">${td.map((t, i) => `<div class="item tap" data-click="travelDay" data-arg="${esc(t.id)}"><span style="font-size:${i < 3 ? 22 : 15}px;min-width:28px;text-align:center">${['🥇', '🥈', '🥉'][i] || '#' + (i + 1)}</span><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}${t.trip_id && X().trip[t.trip_id] ? ' · ' + esc(X().trip[t.trip_id].name) : ''}</div></div><b class="mono">${t.est ? '~' : ''}${fmt1(t.hours)} h</b></div>`).join('')}
       <p class="tiny muted" style="margin:8px 0 0">A travel day is every leg it took to get to the next place, back to back, through connections and layover nights. Hours are on the move (miles at typical speeds, like Hours on the move) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours. A drive or boat trip over ${GROUND_DAY_H} h logged as one leg was probably several days, so it's left out.</p></div>` : ''; })()}
     ${y === 'All' ? `
     <div class="section"><h2>Nerd corner</h2><span class="kicker">🤓</span></div>
@@ -2033,7 +2049,7 @@ function renderStats() {
     <div class="section"><h2>Badges</h2><span class="kicker">${badges(P).filter(b => b.done).length} of ${badges(P).length}</span></div><div class="badges">${badges(P).map(badgeHtml).join('')}</div>
     <div class="section"><h2>Continents</h2><span class="kicker">${P.continents.length}/7</span></div>
     <div class="card list">${CONTINENTS.map(c => { const k = P.visited.filter(v => X().continent[v] === c).length; return `<div class="item"><div class="grow">${P.continents.includes(c) ? '✅' : '⬜'} ${c}</div><div class="s mono">${k} countr${k === 1 ? 'y' : 'ies'}</div></div>`; }).join('')}</div>
-    <div class="section"><h2>Records</h2></div><div class="card list">${recs.map(r => `<div class="item"><div class="grow"><div class="t">${esc(r.label)}</div><div class="s">${esc(r.sub)}</div></div><b class="mono">${esc(r.value)}</b></div>`).join('')}</div>
+    <div class="section"><h2>Records</h2></div><div class="card list">${recs.map(r => `<div class="item${r.td ? ' tap" data-click="travelDay" data-arg="' + esc(r.td) : ''}"><div class="grow"><div class="t">${esc(r.label)}</div><div class="s">${esc(r.sub)}</div></div><b class="mono">${esc(r.value)}</b></div>`).join('')}</div>
     <div class="section"><h2>Top lists</h2></div>${topLists(P)}
     <div class="section"><h2>Streaks and gaps</h2></div><div class="card list">${streaks(P).map(r => `<div class="item"><div class="grow"><div class="t">${esc(r.label)}</div><div class="s">${esc(r.sub || '')}</div></div><b class="mono">${esc(r.value)}</b></div>`).join('')}</div>
     <div class="section"><h3>Miles by trip type</h3></div><div class="card">${bars(sumBy(P.trips, t => t.trip_type || 'Other', t => tripMiles(t.id)), { f: v => fmt(v) + ' mi' })}</div>
@@ -2116,6 +2132,27 @@ function travelDays(legs) {
       chain: [f.from_place].concat(t.legs.map(l => l.to_place)).map(p => String(p || '?').split(',')[0]), codes: f.from_airport && t.legs.every(isFlight) ? [f.from_airport].concat(t.legs.map(l => l.to_airport)) : null });
   });
 }
+// one travel day, leg by leg: each flight or drive (tap to edit it), the connection or layover nights between,
+// and the totals. Opened from a trip's travel days, the longest travel days and the records.
+function travelDaySheet(legId) {
+  const l0 = D().legs.find(l => l.id === legId); if (!l0) return;
+  const t = travelDays(X().legsByTrip.get(l0.trip_id) || [l0]).find(x => x.legs.some(l => l.id === legId)); if (!t) return;
+  const trip = X().trip[t.trip_id], short = p => esc(String(p || '?').split(',')[0]);
+  const arr = l => isDate(l.end_date) && l.end_date > l.date ? l.end_date : l.date;
+  const rows = t.legs.map((l, i) => {
+    const h = legHours(l), nx = t.legs[i + 1], gap = nx ? daysBetween(arr(l), nx.date) : 0;
+    const what = isFlight(l) && l.from_airport ? `${esc(l.from_airport)} → ${esc(l.to_airport || '?')}` : `${short(l.from_place)} → ${short(l.to_place)}`;
+    return `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="icon">${legIcon(l)}</span><div class="grow"><div class="t">${what}${l.flight_no ? ' · ' + esc(l.flight_no) : ''}</div>
+        <div class="s">${esc(l.mode)} · ${niceDate(l.date)}${overnightLeg(l) ? ' → ' + niceDate(l.end_date) + ' (overnight)' : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${isFlight(l) && l.from_place ? ` · ${short(l.from_place)} → ${short(l.to_place)}` : ''}</div></div><b class="mono">${h ? '~' + fmt1(h) + ' h' : ''}</b><span class="icon">✎</span></div>
+      ${nx ? `<div class="item" style="opacity:.75"><span class="icon">${gap ? '🛏' : '⏱'}</span><div class="grow"><div class="s">${gap ? `Layover in ${short(l.to_place)}: ${gap} night${gap === 1 ? '' : 's'}` : `Connection in ${short(l.to_place)} (~${CONNECT_H} h counted)`}</div></div></div>` : ''}`;
+  }).join('');
+  openSheet('Travel day', `<div class="card"><div class="kicker">${tdWhen(t)}</div><h2 style="margin:4px 0">${tdIcons(t)} ${tdRoute(t)}</h2>
+      <div class="small muted">${short(t.from)} to ${short(t.to)}${trip ? ' · ' + esc(trip.name) : ''}</div>
+      <div class="grid" style="margin-top:10px">${statCard((t.est ? '~' : '') + fmt1(t.hours), 'hours door to door')}${statCard(fmt(t.miles), 'miles')}${statCard(t.legs.length, t.legs.length === 1 ? 'leg' : 'legs')}${statCard(t.layNights, 'layover nights')}</div></div>
+    <div class="card list" style="margin-top:10px">${rows}</div>
+    <p class="tiny muted">Tap a leg to edit it. Hours are on the move (miles at typical speeds) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours.</p>
+    ${trip ? `<button class="btn ghost" style="width:100%;margin-top:8px" data-click="trip" data-arg="${esc(trip.id)}">Open ${esc(trip.name)}</button>` : ''}`);
+}
 const tdRoute = t => esc((t.codes && t.codes.every(Boolean) ? t.codes : t.chain).join(' → '));
 const tdWhen = t => niceDate(t.start) + (t.end !== t.start ? ' – ' + niceDate(t.end) : '');
 const tdIcons = t => uniq(t.legs.map(legIcon)).join('');
@@ -2162,9 +2199,9 @@ function records(P) {
   const lf = best(P.flights, l => num(l.miles)); if (lf) out.push({ label: 'Longest flight', sub: `${lf.name} · ${niceDate(lf.date)}`, value: fmt(lf.miles) + ' mi' });
   const rd = best(P.legs.filter(l => !isFlight(l)), l => num(l.miles)); if (rd) out.push({ label: 'Longest drive', sub: `${rd.name || rd.to_place} · ${niceDate(rd.date)}`, value: fmt(rd.miles) + ' mi' });
   const tds = travelDays(P.legs).filter(realDay);
-  const td = best(tds, t => t.hours); if (td && td.hours) out.push({ label: 'Longest travel day', sub: `${(td.codes && td.codes.every(Boolean) ? td.codes : td.chain).join(' → ')} · ${niceDate(td.start)}`, value: '~' + fmt1(td.hours) + ' h' });
-  const tl = best(tds, t => t.legs.length * 1000 + t.hours); if (tl && tl.legs.length > 1) out.push({ label: 'Most legs in one travel day', sub: `${(tl.codes && tl.codes.every(Boolean) ? tl.codes : tl.chain).join(' → ')} · ${niceDate(tl.start)}`, value: tl.legs.length });
-  const tm = best(tds, t => t.miles); if (tm && tm.miles) out.push({ label: 'Most miles in one travel day', sub: `${(tm.codes && tm.codes.every(Boolean) ? tm.codes : tm.chain).join(' → ')} · ${niceDate(tm.start)}`, value: fmt(tm.miles) + ' mi' });
+  const td = best(tds, t => t.hours); if (td && td.hours) out.push({ td: td.id, label: 'Longest travel day', sub: `${(td.codes && td.codes.every(Boolean) ? td.codes : td.chain).join(' → ')} · ${niceDate(td.start)}`, value: '~' + fmt1(td.hours) + ' h' });
+  const tl = best(tds, t => t.legs.length * 1000 + t.hours); if (tl && tl.legs.length > 1) out.push({ td: tl.id, label: 'Most legs in one travel day', sub: `${(tl.codes && tl.codes.every(Boolean) ? tl.codes : tl.chain).join(' → ')} · ${niceDate(tl.start)}`, value: tl.legs.length });
+  const tm = best(tds, t => t.miles); if (tm && tm.miles) out.push({ td: tm.id, label: 'Most miles in one travel day', sub: `${(tm.codes && tm.codes.every(Boolean) ? tm.codes : tm.chain).join(' → ')} · ${niceDate(tm.start)}`, value: fmt(tm.miles) + ' mi' });
   const fy = sumBy(P.flights.filter(l => isDate(l.date)), l => l.date.slice(0, 4), () => 1)[0]; if (fy) out.push({ label: 'Most flights in a year', sub: fy[0], value: fy[1] });
   const my = sumBy(P.legs.filter(l => isDate(l.date)), l => l.date.slice(0, 4), l => l.miles)[0]; if (my) out.push({ label: 'Most miles in a year', sub: my[0], value: fmt(my[1]) + ' mi' });
   const ap = sumBy(P.flights.flatMap(l => [l.from_airport, l.to_airport]).filter(Boolean).map(x => ({ x })), o => o.x, () => 1)[0]; if (ap) out.push({ label: 'Most-used airport', sub: (X().airport[ap[0]] || {}).name || '', value: `${ap[0]} · ${ap[1]}×` });
@@ -3440,6 +3477,7 @@ const ACTIONS = {
   go: a => { closeAll(); go(a); }, pickWho, whoSide: a => setSide(a), focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
   more: () => moreSheet(), menuJump: k => { const g = document.getElementById('menu-' + k), c = g && g.closest('.sheet-card'); if (c) c.scrollTo({ top: c.scrollTop + g.getBoundingClientRect().top - c.getBoundingClientRect().top - 48, behavior: 'smooth' }); }, addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
+  travelDay: a => travelDaySheet(a),
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
