@@ -1882,7 +1882,7 @@ function sidesCard() {
 function renderPeople() {
   const el = $('#page-people'), me = P0(S.focus), comps = companions(S.focus);
   const fam = X().family, people = comps.filter(c => P0(c.id).kind !== 'group'), groups = comps.filter(c => P0(c.id).kind === 'group'), allGroups = D().people.filter(p => p.kind === 'group').sort((a, b) => a.name.localeCompare(b.name));
-  el.innerHTML = `<div class="row between"><h1>People</h1><div class="row" style="gap:6px"><button class="btn small ghost" data-click="newGroup">+ Group</button><button class="btn small" data-click="newPerson">+ Person</button></div></div>
+  el.innerHTML = `<h1>People</h1>
     <div class="section"><h2>Who ${esc(me.name)} travels with</h2></div>
     <div class="card"><div class="seg" style="margin-bottom:10px">${[['miles', 'Miles together'], ['trips', 'Trips together'], ['legs', 'Flights & drives']].map(([k, l]) => `<button class="${UI.raceMetric === k ? 'on' : ''}" data-click="raceMetric" data-arg="${k}">${l}</button>`).join('')}</div><div id="race"></div>
       <p class="tiny muted" style="margin:8px 0 0">Cumulative ${UI.raceMetric === 'miles' ? 'miles' : UI.raceMetric} with each person, year by year. Add faces by tapping someone below.</p></div>
@@ -1890,17 +1890,25 @@ function renderPeople() {
       <div class="card"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr class="muted"><th style="text-align:left">Who</th><th>Miles</th><th>Countries</th><th>States</th><th>Continents</th><th>Nights away</th></tr></thead><tbody>
       ${fam.map(p => { const Q = person(p.id); return `<tr class="tap" data-click="person" data-arg="${esc(p.id)}" style="border-top:1px dashed var(--line)"><td style="padding:6px 0">${avatar(p, 26)} ${esc(p.name)}</td><td class="mono" style="text-align:center">${fmt(Q.miles)}</td><td class="mono" style="text-align:center">${Q.visited.length}</td><td class="mono" style="text-align:center">${Q.states50.length}</td><td class="mono" style="text-align:center">${Q.continents.length}</td><td class="mono" style="text-align:center">${fmt(Q.nights.filter(n => n.away).length)}</td></tr>`; }).join('')}</tbody></table></div>
       <div class="section"><h2>Who's been where</h2></div><div class="card list">${uniq(fam.flatMap(p => person(p.id).visited)).sort().map(c => `<div class="item tap" data-click="country" data-arg="${esc(c)}"><div class="grow">${esc(c)}</div>${faces(fam.filter(p => person(p.id).visited.includes(c)).map(p => p.id), 22, 8)}</div>`).join('')}</div>` :
-      `<div class="card"><b>👨‍👩‍👧 Family profiles</b><p class="small muted">Tap someone below and mark them as family. They get their own map, stats and Wrapped, a login with their email, and you can race each other on miles and countries.</p></div>`}
+      `<div class="card"><b>👨‍👩‍👧 Family profiles</b><p class="small muted">Open ☰ Menu → Edit people and groups, tap someone and mark them as family. They get their own map, stats and Wrapped, a login with their email, and you can race each other on miles and countries.</p></div>`}
     <div class="section"><h2>Travel companions</h2><span class="kicker">${people.length}</span></div>
     <div class="people-grid">${people.map(c => `<div class="person" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 64)}<div class="n">${esc(P0(c.id).name)}</div><div class="s mono">${fmt(c.miles)} mi · ${c.trips} trip${c.trips === 1 ? '' : 's'}</div></div>`).join('') || '<div class="empty">Tag people on flights and drives to see them here.</div>'}</div>
-    ${(() => { const all = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
-      return `<div class="section"><h2>Everyone</h2><span class="kicker">${all.length}</span></div><div class="card list">${all.map(p => `<div class="item tap" data-click="person" data-arg="${esc(p.id)}">${avatar(p, 32)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : 'Travel companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''}${p.admin ? ' · admin' : ''}${p.email && isAdmin() ? ' · signs in as ' + esc(p.email) : ''}</div></div><button class="btn small ghost" data-click="editPerson" data-arg="${esc(p.id)}">Edit</button></div>`).join('')}</div>`; })()}
-    ${allGroups.length ? `<div class="section"><h2>Groups</h2><button class="btn small ghost" data-click="newGroup">+ Group</button></div><div class="card list">${allGroups.map(g => { const c = groups.find(x => x.id === g.id) || { trips: 0, miles: 0 }, m = membersOf(g.id); return `<div class="item tap" data-click="person" data-arg="${esc(g.id)}">${avatar(g.id, 32)}<div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${m.length ? esc(m.map(x => P0(x).name).join(', ')) : 'Tap to add who\'s in it'}${c.trips ? ` · ${c.trips} trips` : ''}</div></div>${c.miles ? `<b class="mono">${fmt(c.miles)} mi</b>` : ''}</div>`; }).join('')}</div>` : ''}
     ${fam.filter(p => p.id !== S.focus).length ? '' : ''}`;
   race($('#race'), raceFrames(S.focus, UI.raceMetric), { unit: UI.raceMetric === 'miles' ? 'mi' : UI.raceMetric === 'trips' ? 'trips' : 'legs' });
   if (fam.length > 1) race($('#famRace'), familyFrames(UI.famMetric || 'miles'), { unit: UI.famMetric === 'countries' ? 'countries' : 'mi', top: fam.length });
 }
 
+// Everyone and every group, with Edit, opened from the ☰ menu
+function peopleSheet() {
+  openSheet('People and groups', () => {
+    const groups = companions(S.focus).filter(c => P0(c.id).kind === 'group'), allGroups = D().people.filter(p => p.kind === 'group').sort((a, b) => a.name.localeCompare(b.name));
+    return `<div class="row" style="gap:8px;margin-bottom:4px"><button class="btn small" data-click="newPerson">+ Person</button><button class="btn small ghost" data-click="newGroup">+ Group</button></div>
+    ${(() => { const all = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
+      return `<div class="section"><h3>Everyone</h3><span class="kicker">${all.length}</span></div><div class="card list">${all.map(p => `<div class="item tap" data-click="person" data-arg="${esc(p.id)}">${avatar(p, 32)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : 'Travel companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''}${p.admin ? ' · admin' : ''}${p.email && isAdmin() ? ' · signs in as ' + esc(p.email) : ''}</div></div><button class="btn small ghost" data-click="editPerson" data-arg="${esc(p.id)}">Edit</button></div>`).join('')}</div>`; })()}
+    ${allGroups.length ? `<div class="section"><h3>Groups</h3><span class="kicker">${allGroups.length}</span></div><div class="card list">${allGroups.map(g => { const c = groups.find(x => x.id === g.id) || { trips: 0, miles: 0 }, m = membersOf(g.id); return `<div class="item tap" data-click="person" data-arg="${esc(g.id)}">${avatar(g.id, 32)}<div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${m.length ? esc(m.map(x => P0(x).name).join(', ')) : 'Tap to add who\'s in it'}${c.trips ? ` · ${c.trips} trips` : ''}</div></div>${c.miles ? `<b class="mono">${fmt(c.miles)} mi</b>` : ''}<button class="btn small ghost" data-click="editPerson" data-arg="${esc(g.id)}">Edit</button></div>`; }).join('')}</div>` : ''}
+`;
+  });
+}
 function personDetail(id) {
   openSheet(() => P0(id).name, () => personHtml(id), body => {
     const sp = body.querySelector('#yearsTogether'); if (!sp) return;
@@ -3263,6 +3271,7 @@ function moreSheet() {
     <div class="section"><h3>Fill in the gaps</h3><span class="kicker">${miss.reduce((a, x) => a + x.items.length, 0)}</span></div>
     ${miss.map(x => `<details class="card"><summary><b>${esc(x.title)}</b> <span class="muted small">(${x.items.length})</span></summary><div class="list">${x.items.slice(0, 80).map(i => `<div class="item tap" data-click="${i.click}" data-arg="${esc(i.arg)}"><div class="grow"><div class="t">${esc(i.label)}</div><div class="s">${esc(i.sub)}</div></div>›</div>`).join('')}</div></details>`).join('') || '<div class="card empty">Nothing missing. Nice.</div>'}
     ${isAdmin() ? profileGapsCard() : ''}
+    <div class="section"><h3>People and groups</h3><span class="kicker">${D().people.length}</span></div><div class="card row between"><span class="small muted">Add, edit or group the people on your trips.</span><button class="btn small" data-click="peopleSheet">Edit people and groups</button></div>
     <div class="section"><h3>Places</h3><span class="kicker">${D().places.length}</span></div><div class="card row between"><span class="small muted">Fix, merge or delete your places.</span><button class="btn small" data-click="places">Manage places</button></div>
     ${spotsToPlace().length ? `<div class="section"><h3>Spots</h3></div><div class="card"><p class="small muted">${spotsToPlace().length} spots (like a church or a friend's house) are still sitting on their town's pin. This looks each one up on the map and moves it there; ones it can't find stay put.</p><button class="btn small" data-click="placeSpots">Put spots on the map</button></div>` : ''}
     <div class="section"><h3>Add to your lists</h3></div>
@@ -3433,7 +3442,7 @@ async function confirmDel(table, id, what, cleanup) {
   await submit(async () => { if (cleanup) await cleanup(); await remove(table, id); toast('Deleted'); closeSheet(); refresh(); });
 }
 const ACTIONS = {
-  places: () => placesSheet(),
+  places: () => placesSheet(), peopleSheet: () => peopleSheet(),
   mergePlace: a => submit(async () => { const v = $('#mergeTo').value.trim(); if (!v) throw new Error('Type the right place.'); const to = await placeFor(v); if (!to) return; const n = placeUses(a); await mergePlace(a, to); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${to}`); closeSheet(); refresh(); }),
   deletePlace: a => { if (placeUses(a)) return toast('Something still uses this place.', true); confirmDel('places', a, a); },
   saveSides: () => submit(async () => { const f = readForm($('#sidesF')); await save('app_settings', { key: 'side_names', value: JSON.stringify({ 1: f.s1 || 'Side 1', 2: f.s2 || 'Side 2' }) }); toast('Saved'); refresh(); }),
