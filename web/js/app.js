@@ -95,7 +95,7 @@ function go(page) {
 }
 function renderPage() {
   ({ home: renderHome, map: renderMap, trips: renderTrips, stories: renderStories, people: renderPeople, stats: renderStats })[UI.page]();
-  // Stats, People and Stories live under one "You" tab
+  // Stats, People and Stories live under one "Logbook" tab (data-page="you")
   if (['stats', 'people', 'stories'].includes(UI.page)) $('#page-' + UI.page).insertAdjacentHTML('afterbegin', `<div class="seg you-seg" style="margin-bottom:10px">${[['stats', 'Stats'], ['people', 'People'], ['stories', 'Stories']].map(([k, v]) => `<button class="${UI.page === k ? 'on' : ''}" data-click="go" data-arg="${k}">${v}</button>`).join('')}</div>`);
   after($('#page-' + UI.page));
 }
@@ -1870,12 +1870,12 @@ function profileGaps() {
 }
 function profileGapsCard() {
   const rows = profileGaps();
-  return `<div class="section"><h2>Finish everyone's profile</h2><span class="kicker">${rows.length}</span></div>${rows.length ? `<details class="card"><summary><b>${rows.length} ${rows.length === 1 ? 'person needs' : 'people need'} something</b> <span class="muted small">(tap to see what)</span></summary><div class="list">${rows.map(({ p, miss }) => `<div class="item tap" data-click="editPerson" data-arg="${esc(p.id)}">${avatar(p, 28)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' : 'Companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''} · needs ${esc(miss.join(', '))}</div></div>›</div>`).join('')}</div>
+  return `<div class="section"><h3>Finish everyone's profile</h3><span class="kicker">${rows.length}</span></div>${rows.length ? `<details class="card"><summary><b>${rows.length} ${rows.length === 1 ? 'person needs' : 'people need'} something</b> <span class="muted small">(tap to see what)</span></summary><div class="list">${rows.map(({ p, miss }) => `<div class="item tap" data-click="editPerson" data-arg="${esc(p.id)}">${avatar(p, 28)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' : 'Companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''} · needs ${esc(miss.join(', '))}</div></div>›</div>`).join('')}</div>
     <p class="tiny muted" style="margin:8px 0 0">Tap a name to fill it in. Add homes from the person's page (Home ledger). Birthdays matter for anyone in a group, so a group added to an old trip leaves out people who weren't born yet.</p></details>` : '<div class="card empty">Everyone is complete.</div>'}`;
 }
 function sidesCard() {
   if (S.dbVersion < 29) return '';
-  return `<div class="section"><h2>Family sides</h2></div><div class="card"><form id="sidesF" class="two">${field({ k: 's1', label: 'Side 1', value: X().sideNames[1] })}${field({ k: 's2', label: 'Side 2', value: X().sideNames[2] })}</form>
+  return `<div class="section"><h3>Family sides</h3></div><div class="card"><form id="sidesF" class="two">${field({ k: 's1', label: 'Side 1', value: X().sideNames[1] })}${field({ k: 's2', label: 'Side 2', value: X().sideNames[2] })}</form>
     <div class="row" style="margin-top:8px"><button class="btn small" data-click="saveSides">Save names</button></div>
     <p class="tiny muted" style="margin:8px 0 0">Put each person on a side with Edit. Each side sees its own family and trips at first, and anyone can switch to Everyone at the top. A trip shows on a side when anyone on that side went.</p></div>`;
 }
@@ -1893,8 +1893,6 @@ function renderPeople() {
       `<div class="card"><b>👨‍👩‍👧 Family profiles</b><p class="small muted">Tap someone below and mark them as family. They get their own map, stats and Wrapped, a login with their email, and you can race each other on miles and countries.</p></div>`}
     <div class="section"><h2>Travel companions</h2><span class="kicker">${people.length}</span></div>
     <div class="people-grid">${people.map(c => `<div class="person" data-click="person" data-arg="${esc(c.id)}">${avatar(c.id, 64)}<div class="n">${esc(P0(c.id).name)}</div><div class="s mono">${fmt(c.miles)} mi · ${c.trips} trip${c.trips === 1 ? '' : 's'}</div></div>`).join('') || '<div class="empty">Tag people on flights and drives to see them here.</div>'}</div>
-    ${isAdmin() ? sidesCard() : ''}
-    ${isAdmin() ? profileGapsCard() : ''}
     ${(() => { const all = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
       return `<div class="section"><h2>Everyone</h2><span class="kicker">${all.length}</span></div><div class="card list">${all.map(p => `<div class="item tap" data-click="person" data-arg="${esc(p.id)}">${avatar(p, 32)}<div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.kind === 'family' ? 'Family' : 'Travel companion'}${X().twoSides ? ' · ' + esc(sideLabel(p)) : ''}${p.admin ? ' · admin' : ''}${p.email && isAdmin() ? ' · signs in as ' + esc(p.email) : ''}</div></div><button class="btn small ghost" data-click="editPerson" data-arg="${esc(p.id)}">Edit</button></div>`).join('')}</div>`; })()}
     ${allGroups.length ? `<div class="section"><h2>Groups</h2><button class="btn small ghost" data-click="newGroup">+ Group</button></div><div class="card list">${allGroups.map(g => { const c = groups.find(x => x.id === g.id) || { trips: 0, miles: 0 }, m = membersOf(g.id); return `<div class="item tap" data-click="person" data-arg="${esc(g.id)}">${avatar(g.id, 32)}<div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${m.length ? esc(m.map(x => P0(x).name).join(', ')) : 'Tap to add who\'s in it'}${c.trips ? ` · ${c.trips} trips` : ''}</div></div>${c.miles ? `<b class="mono">${fmt(c.miles)} mi</b>` : ''}</div>`; }).join('')}</div>` : ''}
@@ -3246,10 +3244,12 @@ function missingInfo() {
   return g.filter(x => x.items.length);
 }
 function moreSheet() {
-  openSheet('Plan and tools', () => {
+  openSheet('Menu', () => {
     const P = F(), today = S.today, used = schengenUsed(P, today), miss = missingInfo();
     const docs = D().documents.filter(d => d.person_id === S.focus);
-    return `<div class="section" style="margin-top:4px"><h3>Planned trips</h3><button class="btn small" data-click="newTrip">+ Plan one</button></div>
+    return `<div class="seg menu-jump">${[['plan', 'Plan'], ['tidy', 'Tidy up'], ['import', 'Bring in'], ['settings', 'Settings']].map(([k, v]) => `<button type="button" data-click="menuJump" data-arg="${k}">${v}</button>`).join('')}</div>
+    <div class="menu-group" id="menu-plan"><h2>Plan a trip</h2></div>
+    <div class="section"><h3>Planned trips</h3><button class="btn small" data-click="newTrip">+ Plan one</button></div>
     ${P.upcoming.map(t => `<div class="card tap row between" data-click="trip" data-arg="${esc(t.id)}"><div><b>${esc(t.name)}</b><div class="small muted">${niceDate(t.start_date)} – ${niceDate(t.end_date)}</div></div><b class="mono">${daysBetween(today, t.start_date)} d</b></div>`).join('') || '<div class="card empty">Nothing planned yet.</div>'}
     <div class="section"><h3>Passport and visas</h3><button class="btn small ghost" data-click="newDoc">+ Add</button></div>
     <div class="card list">${docs.map(d => { const left = isDate(d.expires) ? daysBetween(today, d.expires) : null; return `<div class="item tap" data-click="editDoc" data-arg="${esc(d.id)}"><div class="grow"><div class="t">${esc(d.type)} ${d.country ? '· ' + esc(d.country) : ''}</div><div class="s">${esc(d.name || '')} · expires ${niceDate(d.expires)}</div></div><span class="chip ${left !== null && left < 180 ? 'warn' : 'gray'}">${left === null ? '?' : left < 0 ? 'expired' : left + ' days'}</span></div>`; }).join('') || '<div class="empty">Add your passport and the home page warns you 6 months before it expires.</div>'}</div>
@@ -3257,21 +3257,26 @@ function moreSheet() {
     <div class="card"><div class="row between"><div><b class="mono" style="font-size:20px">${used} of 90 days</b><div class="small muted">used in the 180 days up to today</div></div><span class="chip ${used >= 80 ? 'warn' : ''}">${90 - used} left</span></div>
       <div class="bar" style="margin:10px 0"><i style="width:${pct(used, 90)}%"></i></div><div class="small muted">Check a future trip:</div>
       <div class="two"><input type="date" id="schFrom"><input type="date" id="schTo"></div><select id="schCountry" style="margin-top:8px">${SCHENGEN.map(c => `<option>${c}</option>`).join('')}</select><div id="schOut" class="small" style="margin-top:8px"></div></div>
-    <div class="section"><h3>Places</h3><span class="kicker">${D().places.length}</span></div><div class="card row between"><span class="small muted">Fix, merge or delete your places.</span><button class="btn small" data-click="places">Manage places</button></div>
-    <div class="section"><h3>Fill in the gaps</h3><span class="kicker">${miss.reduce((a, x) => a + x.items.length, 0)}</span></div>
-    ${miss.map(x => `<details class="card"><summary><b>${esc(x.title)}</b> <span class="muted small">(${x.items.length})</span></summary><div class="list">${x.items.slice(0, 80).map(i => `<div class="item tap" data-click="${i.click}" data-arg="${esc(i.arg)}"><div class="grow"><div class="t">${esc(i.label)}</div><div class="s">${esc(i.sub)}</div></div>›</div>`).join('')}</div></details>`).join('') || '<div class="card empty">Nothing missing. Nice.</div>'}
     <div class="section"><h3>Packing lists</h3><button class="btn small ghost" data-click="newPackItem">+ Item</button></div>
     <div class="card">${['Any'].concat(TRIP_TYPES).map(tt => { const it = D().packing.filter(p => p.trip_type === tt); return it.length ? `<div style="margin-bottom:10px"><b class="small">${esc(tt === 'Any' ? 'Every trip' : tt)}</b><div class="row wrap" style="gap:6px;margin-top:4px">${it.map(p => `<span class="chip gray">${esc(p.item)} <a href="#" data-click="deletePack" data-arg="${esc(p.id)}" style="text-decoration:none">✕</a></span>`).join('')}</div></div>` : ''; }).join('')}</div>
+    <div class="menu-group" id="menu-tidy"><h2>Tidy up your data</h2></div>
+    <div class="section"><h3>Fill in the gaps</h3><span class="kicker">${miss.reduce((a, x) => a + x.items.length, 0)}</span></div>
+    ${miss.map(x => `<details class="card"><summary><b>${esc(x.title)}</b> <span class="muted small">(${x.items.length})</span></summary><div class="list">${x.items.slice(0, 80).map(i => `<div class="item tap" data-click="${i.click}" data-arg="${esc(i.arg)}"><div class="grow"><div class="t">${esc(i.label)}</div><div class="s">${esc(i.sub)}</div></div>›</div>`).join('')}</div></details>`).join('') || '<div class="card empty">Nothing missing. Nice.</div>'}
+    ${isAdmin() ? profileGapsCard() : ''}
+    <div class="section"><h3>Places</h3><span class="kicker">${D().places.length}</span></div><div class="card row between"><span class="small muted">Fix, merge or delete your places.</span><button class="btn small" data-click="places">Manage places</button></div>
+    ${spotsToPlace().length ? `<div class="section"><h3>Spots</h3></div><div class="card"><p class="small muted">${spotsToPlace().length} spots (like a church or a friend's house) are still sitting on their town's pin. This looks each one up on the map and moves it there; ones it can't find stay put.</p><button class="btn small" data-click="placeSpots">Put spots on the map</button></div>` : ''}
+    <div class="section"><h3>Add to your lists</h3></div>
+    <div class="row wrap" style="gap:8px"><button class="btn small ghost" data-click="newPlace">+ Place</button><button class="btn small ghost" data-click="newPerson">+ Person</button><button class="btn small ghost" data-click="newHome" data-arg="${esc(S.focus)}">+ Home</button></div>
+    <div class="menu-group" id="menu-import"><h2>Bring things in</h2></div>
     <div class="section"><h3>Google Earth</h3></div>
     <div class="card"><p class="small muted">Add a KML or KMZ from Google Earth. Its folders become layers you can turn on in the map's panel.</p>
       <button class="btn small" data-click="importKml">Add a Google Earth file</button>
-      <div class="list" style="margin-top:8px">${D().layers.map(l => `<div class="item"><div class="grow">🌍 ${esc(l.name)} <span class="s">${(l.geojson.features || []).length} features</span></div><button class="btn small danger" data-click="deleteLayer" data-arg="${esc(l.id)}">Remove</button></div>`).join('')}</div>
-    ${spotsToPlace().length ? `<div class="section"><h3>Spots</h3></div><div class="card"><p class="small muted">${spotsToPlace().length} spots (like a church or a friend's house) are still sitting on their town's pin. This looks each one up on the map and moves it there; ones it can't find stay put.</p><button class="btn small" data-click="placeSpots">Put spots on the map</button></div>` : ''}
+      <div class="list" style="margin-top:8px">${D().layers.map(l => `<div class="item"><div class="grow">🌍 ${esc(l.name)} <span class="s">${(l.geojson.features || []).length} features</span></div><button class="btn small danger" data-click="deleteLayer" data-arg="${esc(l.id)}">Remove</button></div>`).join('')}</div></div>
     <div class="section"><h3>Old app photos</h3></div>
     <div class="card"><p class="small muted">Pick the files from your old AppSheet folders (Trips_Images, Legs_Images…). Each one is matched to its trip or leg by file name.</p><button class="btn small ghost" data-click="importLegacy">Choose photos</button></div>
-    <div class="section"><h3>Add to your lists</h3></div>
-    <div class="row wrap" style="gap:8px"><button class="btn small ghost" data-click="newPlace">+ Place</button><button class="btn small ghost" data-click="newPerson">+ Person</button><button class="btn small ghost" data-click="newHome" data-arg="${esc(S.focus)}">+ Home</button></div>
-    <div class="section"><h3>You</h3></div><div class="card small">Signed in as ${esc(S.email || '')}. <span class="tiny muted">App version 1.3</span> ${db.kind === 'local' ? '(test copy, nothing is saved)' : ''}<div class="row wrap" style="gap:8px;margin-top:10px"><button class="btn small ghost" data-click="setPassword">Set password</button><button class="btn small ghost" data-click="signOut">Sign out</button></div></div>
+    <div class="menu-group" id="menu-settings"><h2>Settings</h2></div>
+    <div class="section"><h3>Account</h3></div><div class="card small">Signed in as ${esc(S.email || '')}. <span class="tiny muted">App version 1.3</span> ${db.kind === 'local' ? '(test copy, nothing is saved)' : ''}<div class="row wrap" style="gap:8px;margin-top:10px"><button class="btn small ghost" data-click="setPassword">Set password</button><button class="btn small ghost" data-click="signOut">Sign out</button></div></div>
+    ${isAdmin() ? sidesCard() : ''}
     <div class="section"><h3>Backups</h3><span class="kicker">${lastBackup() ? 'last one ' + niceDate(lastBackup()) : 'none on this device yet'}</span></div>
     <div class="card"><p class="small muted">The data file has every trip, flight, stay, place, person and story. Photos come as a separate .zip. Keep both somewhere safe, like Google Drive. Restoring adds back anything missing and puts matching rows back to the backup's version; anything added since stays.</p>
       <div class="row wrap" style="gap:8px"><button class="btn small ghost" data-click="exportJson">Download data</button><button class="btn small ghost" data-click="exportPhotos">Download photos (.zip)</button><button class="btn small ghost" data-click="restoreBackup">Restore from backup</button></div></div>`;
@@ -3434,7 +3439,7 @@ const ACTIONS = {
   saveSides: () => submit(async () => { const f = readForm($('#sidesF')); await save('app_settings', { key: 'side_names', value: JSON.stringify({ 1: f.s1 || 'Side 1', 2: f.s2 || 'Side 2' }) }); toast('Saved'); refresh(); }),
   go: a => { closeAll(); go(a); }, pickWho, whoSide: a => setSide(a), focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
-  more: () => moreSheet(), addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
+  more: () => moreSheet(), menuJump: k => { const g = document.getElementById('menu-' + k), c = g && g.closest('.sheet-card'); if (c) c.scrollTo({ top: c.scrollTop + g.getBoundingClientRect().top - c.getBoundingClientRect().top - 48, behavior: 'smooth' }); }, addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };

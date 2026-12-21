@@ -393,3 +393,10 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 
 .hop-row { padding: 10px; border: 1px dashed var(--line); border-radius: 10px; margin-top: 8px; display: grid; gap: 8px; }
 .hop-row .rm { justify-self: start; }
+
+/* ☰ menu: big group headings with a jump row at the top */
+.menu-jump { margin: 2px 0 4px; }
+.menu-group { margin: 30px 0 4px; padding-top: 10px; border-top: 2px solid var(--line); }
+.menu-jump + .menu-group { margin-top: 8px; border-top: 0; padding-top: 0; }
+.menu-group h2 { margin: 0; }
+.menu-group + .section { margin-top: 10px; }
