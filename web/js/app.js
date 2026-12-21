@@ -652,14 +652,30 @@ function routeHtml(id) {
   const row = x => {
     if (x.kind === 'start') return x.place ? `<div class="stop start"><span class="dot">●</span><div class="grow"><b>${esc(x.place)}</b><div class="s">Start${x.date ? ' · ' + niceDate(x.date) : ''}</div></div></div>` : '';
     if (x.kind === 'gap') return `<div class="stop gap"><span class="dot">⚠</span><div class="grow"><div class="s">Nothing logged from ${esc(x.from)} to ${esc(x.to)}</div></div><button class="btn small ghost" data-click="fillGap" data-arg="${esc([id, x.from, x.to, x.date || ''].join('|'))}">+ Add</button></div>`;
-    const l = x.leg, n = nights(x.stay);
-    return `${l ? `<div class="hop"><span class="dot">${legIcon(l)}</span><div class="grow tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="small">${esc(l.mode === 'Flight' && l.from_airport ? `${l.from_airport} → ${l.to_airport}` : l.mode)}${l.flight_no ? ' ' + esc(l.flight_no) : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) : ''}</span></div>
-        ${x.sameDay ? `<button class="icon small" title="Earlier" data-click="moveLeg" data-arg="${esc(l.id)}|-1">↑</button>` : ''}${x.nextSameDay ? `<button class="icon small" title="Later" data-click="moveLeg" data-arg="${esc(l.id)}|1">↓</button>` : ''}</div>` : ''}
-      <div class="stop"><span class="dot">${n ? '🛏' : '○'}</span><div class="grow tap" data-click="dayNight" data-arg="${esc(id + '|' + (x.stay ? x.stay.arrive : x.date))}"><b>${esc(x.place || '?')}</b>
+    return hopRow(x) + stopRow(x);
+  };
+  const hopRow = x => {
+    const l = x.leg; return `${l ? `<div class="hop"><span class="dot">${legIcon(l)}</span><div class="grow tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="small">${esc(l.mode === 'Flight' && l.from_airport ? `${l.from_airport} → ${l.to_airport}` : l.mode)}${l.flight_no ? ' ' + esc(l.flight_no) : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) : ''}</span></div>
+        ${x.sameDay ? `<button class="icon small" title="Earlier" data-click="moveLeg" data-arg="${esc(l.id)}|-1">↑</button>` : ''}${x.nextSameDay ? `<button class="icon small" title="Later" data-click="moveLeg" data-arg="${esc(l.id)}|1">↓</button>` : ''}</div>` : ''}`;
+  };
+  const stopRow = x => {
+    const n = nights(x.stay); return `<div class="stop"><span class="dot">${n ? '🛏' : '○'}</span><div class="grow tap" data-click="dayNight" data-arg="${esc(id + '|' + (x.stay ? x.stay.arrive : x.date))}"><b>${esc(x.place || '?')}</b>
         <div class="s">${niceDate(x.stay ? x.stay.arrive : x.date) || 'no date'} · ${n ? `${n} night${n === 1 ? '' : 's'}` : 'passed through'}${x.stay && x.stay.in_transit ? ' · layover' : ''}${x.stay && x.stay.confidence && x.stay.confidence !== 'Exact' ? ' · ' + esc(x.stay.confidence.toLowerCase()) : ''}</div></div>${faces(((x.stay || x.leg || {}).ownPeople || []).filter(p => p !== S.focus), 20, 3)}</div>`;
   };
+  // each travel day gets its own box: every leg and connection to the next place, with the place you stayed after it
+  const tds = travelDays(X().legsByTrip.get(id) || []), tdOf = new Map(); tds.forEach(t => t.legs.forEach(l => tdOf.set(l.id, t)));
+  let html = '', open = null;
+  const close = () => { if (open) { html += '</div>'; open = null; } };
+  stops.forEach(x => {
+    const t = x.kind === 'stop' && x.leg && tdOf.get(x.leg.id);
+    if (!t) { close(); html += row(x); return; }
+    if (open !== t) { close(); open = t; html += `<div class="td-block"><div class="td-head tap" data-click="travelDay" data-arg="${esc(t.id)}"><span>🧳 <b>Travel day</b> · ${tdWhen(t)}</span><span class="s">${t.legs.length} leg${t.legs.length === 1 ? '' : 's'}${t.layNights ? ` · ${t.layNights} layover night${t.layNights === 1 ? '' : 's'}` : ''}${t.hours ? ` · ${t.est ? '~' : ''}${fmt1(t.hours)} h` : ''} ›</span></div>`; }
+    html += hopRow(x);
+    if (x.leg.id === t.legs[t.legs.length - 1].id) { close(); html += stopRow(x); } else html += stopRow(x);
+  });
+  close();
   const home = tripHome(id, last.date);
-  return `<div class="card route">${stops.map(row).join('') || '<div class="empty">No stops yet. Add the first place you went.</div>'}
+  return `<div class="card route">${html || '<div class="empty">No stops yet. Add the first place you went.</div>'}
     <div class="row wrap" style="gap:8px;margin-top:10px">${stops.filter(x => x.kind === 'stop').length ? `<button class="btn small" data-click="nextStop" data-arg="${esc(id)}">＋ Another place</button>` : `<button class="btn small" data-click="travelOut" data-arg="${esc(id)}">🛫 Add travel out</button>`}${home && !samePlace(last.place, home) && stops.length > 1 ? `<button class="btn small" data-click="backHome" data-arg="${esc(id)}">🏠 Add travel back</button>` : ''}</div>
     <p class="tiny muted" style="margin:8px 0 0">Tap a stop to change its nights, or a ✈︎/🚗 line to edit that flight or drive.</p></div>
     ${undated.length ? `<div class="section"><h3>No date yet</h3></div><div class="card list">${undated.map(l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">${legIcon(l)} ${esc(legName(l))}</div></div><span class="icon">✎</span></div>`).join('')}</div>` : ''}`;

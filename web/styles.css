@@ -400,3 +400,6 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 .menu-jump + .menu-group { margin-top: 8px; border-top: 0; padding-top: 0; }
 .menu-group h2 { margin: 0; }
 .menu-group + .section { margin-top: 10px; }
+.route .td-block { border: 1.5px solid var(--line); border-left: 4px solid #2a78d6; border-radius: 10px; padding: 4px 10px 4px 6px; margin: 8px 0; background: rgba(42, 120, 214, .05); }
+.route .td-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; padding: 4px 2px 6px 4px; border-bottom: 1px dashed var(--line); margin-bottom: 2px; color: #2a78d6; }
+.route .td-head .s { color: var(--muted); font-size: 12px; }
