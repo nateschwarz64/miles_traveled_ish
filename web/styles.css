@@ -433,3 +433,12 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 .route .td-block { border: 1.5px solid var(--line); border-left: 4px solid #2a78d6; border-radius: 10px; padding: 4px 10px 4px 6px; margin: 8px 0; background: rgba(42, 120, 214, .05); }
 .route .td-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; padding: 4px 2px 6px 4px; border-bottom: 1px dashed var(--line); margin-bottom: 2px; color: #2a78d6; }
 .route .td-head .s { color: var(--muted); font-size: 12px; }
+
+/* story box: the list on the left, the map and what was understood on the right */
+.sheet-card:has(.told) { max-width: 1280px; }
+.told { display: grid; gap: 16px; } #toldText { width: 100%; min-height: 190px; font-size: 17px; line-height: 1.6; }
+#toldMap { height: 220px; border-radius: 12px; border: 1px solid var(--line); z-index: 0; } #toldStops { margin-top: 10px; }
+.told-stop { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); } .told-stop .grow { min-width: 0; overflow-wrap: anywhere; } .told-stop .s { font-size: 12px; color: var(--muted); }
+.told-stop.ask .s { color: var(--red, #b3261e); font-weight: 600; } .told-stop select { width: 46px; flex: none; padding: 6px 4px; } .told-n { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; flex: none; } .told-n input { width: 54px; padding: 6px; } .told-n span { width: 44px; }
+.told-pin { background: #1f4e79; color: #fff; border: 2px solid #fff; border-radius: 50%; font: 700 12px/20px system-ui, sans-serif; text-align: center; box-shadow: 0 1px 4px rgba(0,0,0,.4); box-sizing: border-box; } .told-pin.ask { background: #c8402f; }
+@media (min-width: 900px) { .told { grid-template-columns: 5fr 6fr; } .told-r { position: sticky; top: 0; align-self: start; } #toldMap { height: 380px; } #toldText { min-height: 260px; } }

@@ -47,3 +47,10 @@ export function photonHit(f) {
   return { name, lat, lon, addresstype: type, display_name: label, address: { city, county: p.county, state: p.state || (type === 'state' ? name : ''), country: p.country || (type === 'country' ? name : '') } };
 }
 export const photonUrl = (q, near) => `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=10&lang=en${near ? `&lat=${near[0].toFixed(2)}&lon=${near[1].toFixed(2)}&zoom=6` : ''}`;
+// The stops of a pasted Google Maps directions link, in order; null when it isn't one
+export function directionStops(text) {
+  const t = String(text || '').trim(); if (!/^https?:\/\/(www\.|maps\.)?google\.[a-z.]{2,6}\/maps\/dir\/\S+$/i.test(t)) return null;
+  const path = new URL(t).pathname.split('/dir/')[1].split('/').map(s => { try { return decodeURIComponent(s).replace(/\+/g, ' ').trim(); } catch (e) { return s; } });
+  const end = path.findIndex(s => /^@|^data=/.test(s)), stops = (end < 0 ? path : path.slice(0, end)).filter(Boolean);
+  return stops.length > 1 ? stops : null;
+}

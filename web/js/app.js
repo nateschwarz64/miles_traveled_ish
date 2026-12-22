@@ -5,7 +5,8 @@ import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { checkTrip } from './check.js';
 import { hereBy, membersAt, familyGroups, familyOn, homesLived, whoGroups, familyMoments } from './store.js';
-import { parseMapsLink, photonHit, photonUrl } from './placelink.js';
+import { parseMapsLink, photonHit, photonUrl, directionStops } from './placelink.js';
+import { readStory, fillNights, readWhen, nightsIn, enterInList, isProse } from './storytext.js';
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
@@ -3779,15 +3780,214 @@ function pinToPlace(id) {
 // ------------------------------------------------------------------ add menu & actions
 function addMenu() {
   const cur = F().current;
-  openSheet('Add', `<div class="list">${[['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next place on ' + cur.name, 'Where you went next, and every leg to get there', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add your travel out and your travel back'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place'], ['photoFolder', '🖼', 'A folder of photos', 'Hundreds at once, sorted into trips by date and GPS']]
+  openSheet('Add', `<div class="list">${[['storyBox', '🗣', 'Tell a trip', 'Type the stops while someone talks, and watch the map'], ['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next place on ' + cur.name, 'Where you went next, and every leg to get there', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add your travel out and your travel back'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place'], ['photoFolder', '🖼', 'A folder of photos', 'Hundreds at once, sorted into trips by date and GPS']]
     .map(([c, e, t, s, a]) => `<div class="item tap" data-click="${c}" ${a ? `data-arg="${esc(a)}"` : ''} data-fresh="1"><span style="font-size:24px;width:34px;text-align:center">${e}</span><div class="grow"><div class="t">${esc(t)}</div><div class="s">${s}</div></div></div>`).join('')}</div>
     <div class="row wrap small" style="gap:12px;margin-top:12px">${cur ? '<a href="#" data-click="newTrip" data-fresh="1">+ Another trip</a>' : ''}<a href="#" data-click="newSummit" data-fresh="1">+ Summit</a><a href="#" data-click="newLeg" data-fresh="1">+ Flight or drive</a><a href="#" data-click="newStay" data-fresh="1">+ Night</a><a href="#" data-click="newPerson" data-fresh="1">+ Person</a><a href="#" data-click="newPlace" data-fresh="1">+ Place</a></div>`);
+}
+// ------------------------------------------------------------------ story box
+// A trip told out loud, typed as numbered stops (storytext.js reads them). Every stop is looked up as you type and drawn
+// on the map beside the box. Nothing is saved until "Make the trip"; until then the draft stays in this browser.
+const TOLD_KEY = 'toldTrip', toldNew = () => ({ text: '', when: '', long: '', name: '', from: '', people: [], set: {}, said: '' });
+let told = null, toldRows = [], toldSeq = 0, toldTimer = 0;
+const toldFound = new Map();
+const keepTold = () => { try { localStorage.setItem(TOLD_KEY, JSON.stringify(told)); } catch (e) {} };
+const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
+// one stop's text → { state: 'ok' | 'guess' | 'vague' | 'none', value, cand, ll, code, options }
+async function findStop(s, near) {
+  const t = s.text.trim(), key = foldText(t) + (s.kind === 'layover' ? '|air' : '');
+  if (s.vague && !X().place[t]) return { state: 'vague' };
+  if (toldFound.has(key)) return toldFound.get(key);
+  const mine = (v, extra) => ({ state: 'ok', value: v, ll: X().ll[v], ...extra });
+  const air = code => { const a = X().airport[code]; return { state: 'ok', value: a.place || a.name, code, ll: parseLL(a.latlong), note: a.name }; };
+  const code = (t.match(s.kind === 'layover' ? /\b[A-Z]{3}\b/ : /^[A-Z]{3}$|\(([A-Z]{3})\)$/) || []).pop() || (t.match(/^[A-Z]{3}$/) || [])[0]; // "JFK", "New York (JFK)"
+  if (code && X().airport[code]) return air(code);
+  if (s.kind === 'layover') { const f = findAirport(t); if (f.a) return air(f.code); }
+  const lc = foldText(t), own = D().places.filter(p => foldText(p.place) === lc || foldText(p.place).startsWith(lc + ',')).map(p => p.place)
+    .sort((a, b) => (near && X().ll[a] && X().ll[b] ? hav(near, X().ll[a]) - hav(near, X().ll[b]) : 0));
+  if (X().place[t]) return mine(t);
+  if (own.length) return mine(own[0], { options: own.slice(1).map(p => ({ place: p, label: 'one of your places' })) });
+  const hits = await photonSearch(t, near); if (hits === null) return { state: 'none', note: "Couldn't reach the map search" };
+  const cands = candsFrom(hits, t.split(',')[0]), exact = c => foldText(c.place.split(',')[0]) === foldText(t.split(',')[0]), best = cands.find(exact) || cands[0];
+  const out = best ? { state: exact(best) ? 'ok' : 'guess', value: best.place, cand: best, ll: parseLL(best.latlong), options: cands.filter(c => c !== best) } : { state: 'none', note: 'Not found' };
+  toldFound.set(key, out); return out;
+}
+const toldWho = () => told.people.filter(p => !isGroup(p));
+const toldHome = d => toldWho().map(p => homeOn(d, p)).find(Boolean) || '';
+// read the box again: every stop with its place, nights and how they got there
+async function readTold() {
+  if (!told) return;
+  if (isProse(told.text)) { toldSeq++; toldRows = []; return drawTold(); } // sentences: Claude sorts them first, when asked
+  const seq = ++toldSeq, when = readWhen(told.when), startAt = told.from || toldHome((when || {}).date || S.today), long = nightsIn(told.long);
+  const stops = fillNights(readStory(told.text), long && long.nights), seen = {}, rows = [];
+  const spot = v => { const l = X().ll[v] || (pickedPlace(v) || {}).ll; return l ? { state: 'ok', value: v, ll: l, cand: X().place[v] ? null : picked[v] } : null; };
+  let start = startAt ? spot(startAt) || await findStop({ text: startAt, kind: 'stop' }) : null, near = start && start.ll;
+  for (const s of stops) {
+    const k = foldText(s.text) || s.kind, id = `${k}#${seen[k] = (seen[k] || 0) + 1}`, set = told.set[id] || {};
+    const at = s.kind === 'home' ? start || { state: 'none', note: 'Where is home?' } : set.value ? spot(set.value) || { state: 'none' } : await findStop(s, near);
+    if (seq !== toldSeq || !told) return;
+    if (at.ll) near = at.ll;
+    rows.push({ ...s, id, at: { ...at }, nights: set.nights != null ? set.nights : s.nights, guess: set.nights != null ? false : s.guess, how: set.mode || s.mode });
+  }
+  // the list may begin with where they set out from
+  if (start && rows.length > 1 && rows[0].kind === 'stop' && rows[0].at.value && samePlace(rows[0].at.value, start.value)) rows.shift();
+  // somewhere vague ("the mountains"), or not found, sits by the nearest stop that was found until you pick it
+  rows.forEach((x, i) => {
+    // on the way back it's the same place as on the way there
+    const there = x.back && rows.slice(0, i).find(y => y.kind === x.kind && y.text === x.text); if (there && !(told.set[x.id] || {}).value) { x.at = { ...there.at, state: 'ok' }; x.near = there.near; return; }
+    if (x.at.ll || x.kind === 'home') return;
+    const ok = y => y && y.at.ll && !y.near && y.kind === 'stop', by = rows.slice(0, i).reverse().find(ok) || rows.slice(i + 1).find(ok); if (!by) return;
+    const rec = by.at.cand || X().place[by.at.value] || {}, name = `${cap1(x.text)}, ${town1(by.at.value)}`;
+    x.near = by.at.value; Object.assign(x.at, { value: name, ll: by.at.ll, cand: X().place[name] ? null : { place: name, city: rec.city || null, state: rec.state || null, country: rec.country, latlong: by.at.ll.join(', '), parent: by.at.value } });
+  });
+  // how: what was said, else a flight to or from an airport stop or a long way, else a drive
+  let prev = start, prevKind = 'home';
+  rows.forEach(x => { x.mode = x.how || (x.kind === 'layover' || prevKind === 'layover' || (prev && prev.ll && x.at.ll && hav(prev.ll, x.at.ll) > 500) ? 'Flight' : 'Car'); prev = x.at; prevKind = x.kind; });
+  toldRows = rows; toldRows.start = start; toldRows.when = when; drawTold();
+}
+function toldName() {
+  const real = toldRows.filter(x => x.kind === 'stop' && x.at.value), main = real.slice().sort((a, b) => b.nights - a.nights)[0], y = (toldRows.when || {}).date; if (!main) return '';
+  const land = x => (x.at.cand || X().place[x.at.value] || {}).country, all = uniq(real.map(land)), away = all.length === 1 && all[0] !== 'United States' && real.length > 1;
+  return `${away ? all[0] : town1(main.near || main.at.value)}${y ? ' ' + y.slice(0, 4) : ''}`;
+}
+let toldMap = null, toldLayer = null;
+function drawTold() {
+  const box = $('#toldStops'); if (!box) return;
+  const rows = toldRows, start = rows.start, icon = m => ({ Flight: '✈︎', Car: '🚗', Train: '🚆', Bus: '🚌', Boat: '⛴', Hike: '🥾', Overland: '🛻' })[m] || '•';
+  const last = rows[rows.length - 1], flags = rows.filter(x => ['vague', 'none', 'guess'].includes(x.at.state) && x.kind !== 'home').length;
+  const prose = isProse(told.text); $('#toldBack').hidden = !told.said || prose;
+  box.innerHTML = prose ? '<div class="empty">This reads like a story. Claude can sort it into numbered stops, and you can fix them before anything is saved.<br><button type="button" class="btn" data-click="toldSort" style="margin-top:10px">✨ Sort it into stops</button></div>'
+    : !rows.length ? '<div class="empty">Stops show up here as you type.</div>' : rows.map((x, i) => {
+    const st = x.at.state, note = x.kind === 'home' ? (x.at.value ? '' : 'Fill in "Started from"') : x.back && x.near ? 'on the way back' : x.near ? `${st === 'vague' ? 'Which one?' : 'Not found.'} Kept near ${esc(town1(x.near))} for now` : st === 'vague' || st === 'none' ? esc(x.at.note || 'Which one?') : st === 'guess' ? `You typed "${esc(x.text)}"` : x.kind === 'layover' ? 'airport only' : x.back ? 'on the way back' : '';
+    return `<div class="told-stop ${['vague', 'none', 'guess'].includes(st) ? 'ask' : ''}"><select data-told="mode" data-id="${esc(x.id)}" aria-label="How they got there" title="How they got there">${MODES.map(m => `<option value="${m}" ${m === x.mode ? 'selected' : ''}>${icon(m)} ${m}</option>`).join('')}</select>
+      <div class="grow"><b>${x.kind === 'home' ? '🏠 ' : `${i + 1}. `}${esc(x.kind === 'home' ? town1(x.at.value || 'Home') : x.at.value || cap1(x.text))}</b>${note ? `<div class="s">${note}</div>` : ''}</div>
+      ${x.kind === 'stop' ? `<label class="told-n"><input type="number" min="0" max="400" data-told="nights" data-id="${esc(x.id)}" value="${x.nights}" aria-label="Nights"><span>night${x.nights === 1 ? '' : 's'}${x.guess ? '?' : ''}</span></label>` : ''}
+      ${x.kind === 'home' ? '' : `<button type="button" class="icon small" data-click="toldPick" data-arg="${esc(x.id)}" title="Change the place">✎</button>`}</div>`;
+  }).join('') + (last && last.kind !== 'home' ? '<button type="button" class="btn small ghost" data-click="toldHome">🏠 Then home</button> <button type="button" class="btn small ghost" data-click="toldSame">↩ Home the same way</button>' : '');
+  $('#toldNote').textContent = [flags ? `${flags} place${flags === 1 ? '' : 's'} to check. You can also fix ${flags === 1 ? 'it' : 'them'} later.` : '', rows.some(x => x.guess) ? 'Nights with a ? are guesses.' : ''].filter(Boolean).join(' ');
+  const nm = $('#toldName'); if (nm) nm.placeholder = toldName() || 'Named for you';
+  const fr = $('#toldFrom'); if (fr) fr.placeholder = (start && start.value) || 'Town they left from';
+  if (!toldMap) return;
+  toldLayer.clearLayers(); const pts = [], near = (ll, to) => to == null ? ll : [ll[0], ll[1] + 360 * Math.round((to - ll[1]) / 360)];
+  let at = start && start.ll, all = []; if (at) all.push(at);
+  rows.forEach((x, i) => {
+    if (!x.at.ll) return; const ll = near(x.at.ll, at && at[1]);
+    if (at) L.polyline([at, ll], { color: x.mode === 'Flight' ? '#c8402f' : '#2a78d6', weight: 3, opacity: .8, dashArray: x.near ? '4 6' : null }).addTo(toldLayer);
+    if (!x.back && x.kind !== 'home') pts.push([ll, i + 1, x]); at = ll; all.push(ll);
+  });
+  pts.forEach(([ll, n, x]) => L.marker(ll, { icon: L.divIcon({ className: 'told-pin' + (x.near ? ' ask' : ''), html: String(n), iconSize: [24, 24] }) }).bindTooltip(esc(x.at.value || x.text)).addTo(toldLayer));
+  if (all.length) toldMap.fitBounds(L.latLngBounds(all).pad(.12), { maxZoom: 8, animate: false });
+}
+function storyBox() {
+  if (!told) { try { told = Object.assign(toldNew(), JSON.parse(localStorage.getItem(TOLD_KEY) || '{}')); } catch (e) { told = toldNew(); } }
+  told.people = told.people.filter(p => X().person[p]); if (!told.people.length) told.people = [S.focus];
+  openSheet('Tell a trip', () => `${datalists()}<form id="toldF" class="told"><div class="told-l">
+      <label for="toldText">One stop per line</label><textarea id="toldText" rows="8" placeholder="1. JFK, airport only&#10;2. Jakarta, 3 nights&#10;3. train to Bandung&#10;4. the mountains&#10;5. flew back the same way">${esc(told.text)}</textarea>
+      <div class="tiny muted" style="margin-top:3px">Enter adds the next number. Say "airport only", "3 nights", "by train", "home" or "same way back" and it's understood. A Google Maps route link works too. So do plain sentences.<button type="button" class="btn small ghost" id="toldBack" data-click="toldWords" hidden>Show my own words again</button></div>
+      <div class="two"><div><label for="toldWhen">When</label><input id="toldWhen" value="${esc(told.when)}" placeholder="June 2004, or just 2004" autocomplete="off"></div><div><label for="toldLong">How long (optional)</label><input id="toldLong" value="${esc(told.long)}" placeholder="2 weeks" autocomplete="off"></div></div>
+      <div class="two"><div><label for="toldFrom">Started from</label><input id="toldFrom" list="placesList" value="${esc(told.from)}" autocomplete="off"></div><div><label for="toldName">Trip name (optional)</label><input id="toldName" value="${esc(told.name)}" autocomplete="off"></div></div>
+      ${peoplePicker(told.people)}</div>
+    <div class="told-r"><div id="toldMap"></div><div id="toldStops"></div><div id="toldNote" class="tiny muted"></div>
+      <div class="row" style="margin-top:12px"><button class="btn grow">Make the trip</button><button type="button" class="btn ghost" data-click="toldClear">Start over</button></div></div></form>`, body => {
+    const f = body.querySelector('#toldF'), ta = body.querySelector('#toldText');
+    const again = wait => { if (!told) return; keepTold(); clearTimeout(toldTimer); toldTimer = setTimeout(readTold, wait); };
+    ta.addEventListener('focus', () => { if (!ta.value) { ta.value = '1. '; ta.setSelectionRange(3, 3); } });
+    ta.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing || ta.selectionStart !== ta.selectionEnd) return;
+      const n = enterInList(ta.value, ta.selectionStart); if (!n) return;
+      e.preventDefault(); ta.value = n.value; ta.setSelectionRange(n.at, n.at); told.text = ta.value; again(100);
+    });
+    ta.addEventListener('paste', e => {
+      const stops = directionStops(e.clipboardData && e.clipboardData.getData('text')); if (!stops) return;
+      e.preventDefault(); if (/^\s*(1\.\s*)?$/.test(ta.value)) ta.value = '';
+      const lines = ta.value.split('\n').filter(l => l.trim()); ta.value = lines.concat(stops.map((s, i) => `${lines.length + i + 1}. ${s}`)).join('\n'); told.text = ta.value; again(100);
+    });
+    ta.addEventListener('input', () => { told.text = ta.value; again(600); });
+    ['When', 'Long', 'From', 'Name'].forEach(k => { const el = body.querySelector('#told' + k); el.addEventListener('input', () => { if (told) told[k.toLowerCase()] = el.value.trim(); again(k === 'From' ? 900 : 400); }); el.addEventListener('change', () => { if (told) told[k.toLowerCase()] = el.value.trim(); again(50); }); });
+    f.addEventListener('change', e => {
+      if (!told) return;
+      if (e.target.name === 'people') { told.people = [...new Set([...f.querySelectorAll('input[name=people]:checked')].map(i => i.value))]; again(50); }
+      const k = e.target.dataset.told; if (!k) return;
+      const s = told.set[e.target.dataset.id] = told.set[e.target.dataset.id] || {}; s[k] = k === 'nights' ? Math.max(0, Math.round(Number(e.target.value) || 0)) : e.target.value; again(50);
+    });
+    f.onsubmit = e => { e.preventDefault(); clearTimeout(toldTimer); submit(saveTold); };
+    toldMap = L.map(body.querySelector('#toldMap'), { zoomControl: false, attributionControl: true }).setView([30, 0], 1); toldLayer = L.featureGroup().addTo(toldMap);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(toldMap);
+    setTimeout(() => { if (toldMap) toldMap.invalidateSize(); readTold(); }, 60); if (!told.text) ta.focus();
+  });
+}
+function toldAdd(line) {
+  const ta = $('#toldText'), lines = ta.value.replace(/\n\s*\d*[.)]?\s*$/, '').split('\n').filter(l => l.trim());
+  ta.value = told.text = lines.concat(`${lines.length + 1}. ${line}`).join('\n'); keepTold(); readTold();
+}
+// plain sentences → numbered stops, by Claude (supabase/functions/read-story). What you typed is kept.
+async function toldSort() {
+  const ta = $('#toldText'), btn = $('[data-click=toldSort]'), text = ta.value.trim(); if (!text || btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Reading the story…';
+  try {
+    const got = await db.ask('read-story', { text }); if (!told || $('#toldText') !== ta || ta.value.trim() !== text) return;
+    if (!got.lines || !got.lines.length) throw new Error("Claude didn't find any stops in that.");
+    told.said = text; told.set = {}; told.text = ta.value = got.lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
+    [['When', got.when], ['Long', got.long], ['From', got.from]].forEach(([k, v]) => { const el = $('#told' + k); if (v && el && !el.value.trim()) told[k.toLowerCase()] = el.value = v; });
+    keepTold(); readTold();
+  } catch (e) { toast(e.message); if (btn.isConnected) { btn.disabled = false; btn.textContent = '✨ Sort it into stops'; } }
+}
+// change where a stop is: the other matches, or the map
+async function toldPick(id) {
+  const x = toldRows.find(y => y.id === id); if (!x) return;
+  const others = (x.at.options || []).slice(0, 6), pick = others.length ? await pickPlace(x.text, others) : null;
+  const set = v => { told.set[id] = Object.assign(told.set[id] || {}, { value: v }); keepTold(); readTold(); };
+  if (pick) { if (!X().place[pick.place]) picked[pick.place] = pick; return set(pick.place); }
+  // the map picker writes into a box, so give it one
+  document.querySelectorAll('#toldF > input').forEach(i => i.remove());
+  const inp = document.createElement('input'); inp.value = x.near || x.at.value || ''; inp.dataset.place = '1'; inp.style.display = 'none'; $('#toldF').appendChild(inp);
+  inp.addEventListener('change', () => { const v = inp.value; inp.remove(); set(v); }); mapPick(null, inp);
+}
+// the day it can start: the day given, or for "June 2004" or "2004" the nearest one when nobody on it was already away
+function toldStart(when, nights, who) {
+  const busy = d => D().stays.find(s => isDate(s.arrive) && isDate(s.leave) && s.arrive < addDays(d, nights) && d < s.leave && who.some(p => has(s, p)));
+  const tries = [0]; for (let k = 1; k <= when.span; k++) { tries.push(k); if (when.span > 30) tries.push(-k); }
+  const ok = tries.map(k => addDays(when.date, k)).find(d => d.slice(0, 4) === when.date.slice(0, 4) && !busy(d)); if (ok) return ok;
+  const s = busy(when.date), who1 = who.find(p => has(s, p)); throw new Error(`${P0(who1).name} was already on ${(X().trip[s.trip_id] || {}).name || s.place} then. Change the date, or who went.`);
+}
+async function saveTold() {
+  await readTold();
+  const rows = toldRows, { start, when } = rows, who = toldWho();
+  if (isProse(told.text)) throw new Error('Sort the story into stops first, or number them yourself.');
+  if (!rows.some(x => x.kind === 'stop')) throw new Error('Type at least one place they stayed.');
+  if (!who.length) throw new Error('Tick at least one person who went.');
+  if (!when) { $('#toldWhen').focus(); throw new Error('About when was it? Just the year is enough.'); }
+  if (!start || !start.ll) { $('#toldFrom').focus(); throw new Error('Where did they start from?'); }
+  const lost = rows.find(x => !x.at.ll || !x.at.value); if (lost) throw new Error(`Couldn't place "${lost.text || 'home'}". Tap ✎ to pick it on the map.`);
+  const nights = sum(rows, x => x.nights), day0 = toldStart(when, Math.max(1, nights), who), tid = newId();
+  // new places first, the vague ones last because they sit inside a town
+  for (const x of [{ at: start }].concat(rows.filter(y => !y.near), rows.filter(y => y.near))) { if (x.at.code) await airportPlace(x.at.code); if (x.at.cand && !X().place[x.at.value]) await saveCand(x.at.cand); }
+  const legs = [], stays = []; let d = day0, cur = start, loose = false; const sure = () => when.sure !== 'Exact' ? when.sure : loose ? 'Estimated' : 'Exact';
+  rows.forEach(x => {
+    if (!samePlace(cur.value, x.at.value) || cur.value !== x.at.value) {
+      const fly = x.mode === 'Flight', same = legs.filter(l => l.date === d).length;
+      legs.push({ id: newId(), trip_id: tid, mode: x.mode, date: d, from_place: cur.value, to_place: x.at.value, from_airport: fly && cur.code || null, to_airport: fly && x.at.code || null, people: [], date_confidence: sure(),
+        miles: Math.round(hav(cur.ll, x.at.ll) * (fly ? 1 : 1.25)), ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}), ...(S.dbVersion >= 20 ? { seq: same + 1 } : {}) });
+    }
+    if (x.guess) loose = true;
+    if (x.nights) {
+      const prev = stays[stays.length - 1], end = addDays(d, x.nights);
+      if (prev && prev.leave === d && prev.place === x.at.value) prev.leave = end; else stays.push({ id: newId(), trip_id: tid, place: x.at.value, arrive: d, leave: end, people: [], confidence: sure() });
+      d = end;
+    }
+    cur = x.at;
+  });
+  const main = rows.filter(x => x.kind === 'stop').sort((a, b) => b.nights - a.nights)[0];
+  const trip = { id: tid, name: told.name || toldName(), place: main.near || main.at.value, start_date: day0, end_date: d, date_confidence: when.sure !== 'Exact' ? when.sure : loose ? 'Estimated' : 'Exact', people: who, groups: told.people.filter(isGroup), status: day0 > S.today ? 'Planned' : 'Done', notes: `Told as:\n${told.said || told.text.trim()}` };
+  await save('trips', trip); await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
+  told = null; toldRows = []; try { localStorage.removeItem(TOLD_KEY); } catch (e) {}
+  toast(`Made ${trip.name}: ${legs.length} leg${legs.length === 1 ? '' : 's'}, ${nights} night${nights === 1 ? '' : 's'}`); closeAll(); refresh(); tripDetail(tid);
 }
 async function confirmDel(table, id, what, cleanup) {
   if (!confirm(`Delete ${what}? This can't be undone.`)) return;
   await submit(async () => { if (cleanup) await cleanup(); await remove(table, id); toast('Deleted'); closeSheet(); refresh(); });
 }
 const ACTIONS = {
+  storyBox: () => storyBox(), toldPick: a => toldPick(a), toldSort: () => toldSort(), toldWords: () => { $('#toldText').value = told.text = told.said; told.said = ''; keepTold(); readTold(); }, toldHome: () => toldAdd('home'), toldSame: () => toldAdd('same way back'), toldClear: () => { if (told && told.text.trim() && !confirm('Clear this story?')) return; told = Object.assign(toldNew(), { people: told ? told.people : [] }); keepTold(); toldRows = []; closeSheet(); storyBox(); },
   places: () => placesSheet(), peopleSheet: () => peopleSheet(),
   mergePlace: a => submit(async () => { const v = $('#mergeTo').value.trim(); if (!v) throw new Error('Type the right place.'); const to = await placeFor(v); if (!to) return; const n = placeUses(a); await mergePlace(a, to); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${to}`); closeSheet(); refresh(); }),
   deletePlace: a => { if (placeUses(a)) return toast('Something still uses this place.', true); confirmDel('places', a, a); },
