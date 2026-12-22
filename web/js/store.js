@@ -6,7 +6,7 @@ export const TABLES = ['people','homes','countries','places','airports','trips',
 export const OPTIONAL = { summits: 15, app_settings: 16 };
 // the newest SQL update this version of the app needs (each update file records its number in app_settings)
 export const NEEDS_UPDATE = 30;
-export const KEY = { places: 'place', airports: 'code', countries: 'country', app_settings: 'key' };
+export const KEY = { places: 'place', airports: 'code', countries: 'country', app_settings: 'key', routes: 'key' };
 const keyOf = t => KEY[t] || 'id';
 
 // ------------------------------------------------------------------ adapters
@@ -14,6 +14,17 @@ function supabaseAdapter(cfg) {
   const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
   // a column the app knows about but the database doesn't yet means an SQL update hasn't been run
   const check = ({ data, error }) => { if (error) throw new Error(/column|schema cache/i.test(error.message) ? `${error.message}. Run the newest update file in Supabase (SQL Editor), then reload.` : error.message); return data; };
+  // Supabase sends at most 1,000 rows per request however many are asked for, so keep asking until every row is in.
+  // Sorted by key so pages never overlap or skip a row.
+  const all = async (t, cols = '*') => {
+    const out = [];
+    for (;;) {
+      const { data, error, count } = await sb.from(t).select(cols, { count: 'exact' }).order(keyOf(t)).range(out.length, out.length + 999);
+      if (error) return { error };
+      out.push(...data);
+      if (!data.length || (count != null && out.length >= count)) return { data: out };
+    }
+  };
   return {
     kind: 'supabase',
     async email() { const { data } = await sb.auth.getSession(); return data.session ? data.session.user.email : null; },
@@ -24,15 +35,15 @@ function supabaseAdapter(cfg) {
     onAuth(fn) { sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT') fn(ev); }); },
     async loadAll() {
       const out = {};
-      await Promise.all(TABLES.map(async t => { out[t] = check(await sb.from(t).select('*').range(0, 19999)); }));
+      await Promise.all(TABLES.map(async t => { out[t] = check(await all(t)); }));
       out.missing = [];
-      await Promise.all(Object.keys(OPTIONAL).map(async t => { const { data, error } = await sb.from(t).select('*').range(0, 19999); if (error) { out[t] = []; out.missing.push(t); } else out[t] = data; }));
+      await Promise.all(Object.keys(OPTIONAL).map(async t => { const { data, error } = await all(t); if (error) { out[t] = []; out.missing.push(t); } else out[t] = data; }));
       return out;
     },
     async upsert(t, row) { return check(await sb.from(t).upsert(row).select().single()); },
     // cached road routes (see roads.js); kept out of TABLES so the app still loads before the table exists
     routes: {
-      async list() { const out = []; for (let i = 0; ; i += 1000) { const rows = check(await sb.from('routes').select('key,geom').range(i, i + 999)); out.push(...rows); if (rows.length < 1000) return out; } },
+      async list() { return check(await all('routes', 'key,geom')); },
       async put(row) { check(await sb.from('routes').upsert(row)); },
     },
     async upsertMany(t, rows) { if (rows.length) check(await sb.from(t).upsert(rows)); },
