@@ -4,6 +4,7 @@ import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween,
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { checkTrip } from './check.js';
+import { parseMapsLink, photonHit, photonUrl } from './placelink.js';
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
@@ -951,6 +952,12 @@ async function placeFor(name) {
   name = String(name || '').trim(); if (!name) return name;
   if (X().place[name]) return name;
   if (picked[name]) return saveCand(picked[name]);
+  const link = parseMapsLink(name);
+  if (link) {
+    const { options, find } = await fromLink(link);
+    if (options) return options[0].cand ? saveCand(options[0].cand) : options[0].value;
+    name = find;
+  }
   const parts = name.split(',').map(x => x.trim()).filter(Boolean), first = parts[0], qual = parts.slice(1).join(', ').toLowerCase();
   // one of your places, typed in full, or just its town ("Vail" for "Vail, Colorado"), unless the name is a country on its own
   const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || (!qual && knownCountry(first) ? null : D().places.find(p => p.place.toLowerCase().startsWith(lc + ',')));
@@ -969,11 +976,13 @@ async function placeFor(name) {
   const [a1, a2] = await Promise.all([search(`&featureType=settlement&q=${encodeURIComponent(name)}`), search(`&q=${encodeURIComponent(name)}`)]);
   if (a1 === null && a2 === null) throw new Error(`Couldn't look up "${name}" (are you offline?). Try again, or add it with + New place.`);
   // every match that's a place in one of your countries, named the way your places are (Town, State / Town, Country)
-  const seen = new Set(), cands = [];
-  (a1 || []).concat(a2 || []).forEach(hit => {
-    const c = hitToCand(hit, first); if (!c || seen.has(c.place)) return; seen.add(c.place); cands.push(c);
-  });
-  if (!cands.length) throw new Error(`Couldn't find "${name}" in your countries. Try adding the state or country, like "Vail, Colorado", or use + New place.`);
+  const cands = candsFrom((a1 || []).concat(a2 || []), first);
+  // nothing by that spelling: ask the search that forgives typos, and always check with you before using its answer
+  if (!cands.length) {
+    const close = candsFrom(await photonSearch(name) || [], first), pick = close.length ? await pickPlace(name, close.slice(0, 6)) : null;
+    if (pick) return saveCand(pick);
+    throw new Error(`Couldn't find "${name}" in your countries. Try adding the state or country, like "Vail, Colorado", paste its Google Maps link, or use + New place.`);
+  }
   // what you typed after the comma narrows it down (", Spain" or ", Mississippi")
   const qc = known(QUAL_ALIAS[qual] || qual), carib = /^(the )?caribbean|west indies$/.test(qual);
   const narrowed = qual ? cands.filter(c => c.label.toLowerCase().includes(qual) || [c.country, c.state].some(x => String(x || '').toLowerCase() === qual)
@@ -988,12 +997,19 @@ async function placeFor(name) {
 // one map-search hit, named the way your places are (Town, State / Town, Country); null if its country isn't on your list
 function hitToCand(hit, first) {
   const g = addressToPlace(hit.address || {}), country = knownCountry(g.country); if (!country) return null;
+  const latlong = `${(+hit.lat).toFixed(5)}, ${(+hit.lon).toFixed(5)}`;
+  if (hit.addresstype === 'state' && country === 'United States' && g.state) return { hit, place: g.state, city: null, state: g.state, country, parent: null, label: hit.display_name, latlong };
   const town = ['city', 'town', 'village', 'hamlet', 'suburb', 'municipality'].includes(hit.addresstype);
   const city = hit.addresstype === 'country' ? null : town ? (g.city || hit.name) : (hit.name || g.city || first);
   const state = country === 'United States' ? g.state : null;
   const place = city ? [city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ') : country;
   const parent = !town && g.city && city !== g.city ? [g.city, state || (country === 'United States' ? '' : country)].filter(Boolean).join(', ') : null;
-  return { hit, place, city, state, country, parent, label: hit.display_name, latlong: `${(+hit.lat).toFixed(5)}, ${(+hit.lon).toFixed(5)}` };
+  return { hit, place, city, state, country, parent, label: hit.display_name, latlong };
+}
+function candsFrom(hits, first) {
+  const seen = new Set(), out = [];
+  hits.forEach(h => { const c = hitToCand(h, first); if (!c || seen.has(c.place)) return; seen.add(c.place); out.push(c); });
+  return out;
 }
 async function saveCand(c) {
   if (X().place[c.place]) return c.place;
@@ -1012,9 +1028,11 @@ function pickPlace(name, list) {
     document.body.appendChild(box);
   });
 }
-const placeHint = 'Start typing and pick from the list, or <a href="#" data-click="mapPick">📍 tap it on a map</a>.';
+const placeHint = 'Start typing and pick from the list, paste a Google Maps link, or <a href="#" data-click="mapPick">📍 tap it on a map</a>.';
 // ------------------------------------------------------------------ place boxes
-// Every place box suggests as you type: your own places first, then matches from the map search (OpenStreetMap).
+// Every place box suggests as you type: your own places first, then matches from Photon, OpenStreetMap's as-you-type
+// search (it forgives typos and half names). Nominatim, its exact lookup, doesn't allow as-you-type use, so it only
+// runs when you save or press Find. Pasting a Google Maps link or coordinates fills in the place and its exact spot.
 // "📍 Pick it on the map" lets you tap the exact spot. A new place is only added when the form is saved.
 const picked = {}; // name → a place picked from the map search or the map, saved by placeFor
 const pickedPlace = name => picked[name] && { ll: parseLL(picked[name].latlong) };
@@ -1025,6 +1043,50 @@ async function nomSearch(q) {
     const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en&q=${encodeURIComponent(q)}`);
     const j = r.ok ? await r.json() : []; nomCache.set(q, j); return j;
   } catch (e) { return null; }
+}
+const photonCache = new Map();
+async function photonSearch(q, near) {
+  const key = photonUrl(q, near); if (photonCache.has(key)) return photonCache.get(key);
+  try {
+    const r = await fetch(key); if (!r.ok) return null;
+    const hits = ((await r.json()).features || []).map(photonHit).filter(Boolean); photonCache.set(key, hits); return hits;
+  } catch (e) { return null; }
+}
+// what's at a spot, named the way your places are; null when the lookup didn't answer, no country when it's not on your list
+async function whatsAt(lat, lon) {
+  let j; try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=17&accept-language=en&lat=${lat}&lon=${lon}`); j = r.ok ? await r.json() : null; } catch (e) { j = null; }
+  if (!j) return null;
+  const g = addressToPlace(j.address || {}), country = knownCountry(g.country) || null, state = country === 'United States' ? g.state : null, tail = state || (country === 'United States' ? '' : country);
+  const named = n => [n, tail].filter(Boolean).join(', ');
+  return { latlong: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, city: g.city || null, state, country, named, town: g.city ? named(g.city) : country, spot: j.name && j.name !== g.city ? named(j.name) : null, label: j.display_name || '' };
+}
+// A pasted link: the places it could mean, best first (the name Google gives it, a place of yours right there, the town),
+// or { find } when it only has a name to look up
+async function fromLink(link) {
+  if (link.route) throw new Error('That link is a whole route. Click one place in Google Maps and paste its link.');
+  if (link.short && !link.name) throw new Error("Google's short links can't be opened from here. Open it, then copy the long address from the top of the browser.");
+  if (!link.ll) { if (link.name) return { find: link.name }; throw new Error("There's no place in that link. Click the place in Google Maps first, then copy the address from the top of the browser."); }
+  const at = await whatsAt(...link.ll);
+  if (!at) throw new Error("Couldn't look that spot up (are you offline?). Try again.");
+  if (!at.country) throw new Error("That spot isn't in a country on your list.");
+  const same = (a, b) => foldText(a) === foldText(b), rec = (place, parent) => ({ place, city: at.city, state: at.state, country: at.country, latlong: at.latlong, parent });
+  // Google writes a town or an address as "Vail, CO" or "12 Main St, Vail, CO 81657": keep the first part. A name can have its own commas.
+  const bits = link.name.split(',').map(x => x.trim()).filter(Boolean), rest = foldText(bits.slice(1).join(' '));
+  const isAddr = rest && [at.city, at.state, at.country].some(x => x && rest.includes(foldText(x))) || /\b([A-Z]{2}( \d{5})?|USA|UK)$/.test(link.name);
+  const name = isAddr ? bits[0] : bits.join(' '), away = p => X().ll[p] ? hav(X().ll[p], link.ll) : Infinity;
+  const options = [], add = (value, note, cand) => { if (value && !options.some(o => o.value === value)) options.push({ value, note, cand: X().place[value] ? null : cand }); };
+  const here = D().places.map(p => p.place).filter(p => away(p) < .15).sort((a, b) => away(a) - away(b));
+  here.filter(p => !name || same(p.split(',')[0], name)).forEach(p => add(p, 'one of your places'));
+  if (name && !same(name, at.city)) {
+    let v = [at.country, at.state].find(x => x && same(name, x)) || at.named(name);
+    // the same name somewhere else (another Holiday Inn in the state) is a different place, so this one gets its town
+    if (X().place[v] && away(v) > 5 && !same(name, at.country) && !same(name, at.state)) v = at.named(`${name} (${at.city || 'another one'})`);
+    add(v, X().place[v] ? 'one of your places' : 'the exact spot from Google Maps', rec(v, at.city ? at.town : null));
+  }
+  add(at.town, X().place[at.town] ? 'one of your places' : 'the town', rec(at.town, null));
+  here.forEach(p => add(p, 'one of your places, right there'));
+  if (!name && at.spot) add(at.spot, 'what the map has at that spot', rec(at.spot, at.city ? at.town : null));
+  return { options };
 }
 function localPlaces(q, n = 6) {
   const f = foldText(q); if (!f) return [];
@@ -1065,17 +1127,33 @@ function setPlaceValue(inp, v) {
 function placeInput(inp) {
   clearTimeout(dropTimer);
   if (inp._quiet) { inp._quiet = false; return; }
+  const link = parseMapsLink(inp.value); if (link) return linkInput(inp, link);
   const q = inp.value.trim(), mine = localPlaces(q).map(p => ({ value: p.place, html: `<b>${esc(p.place)}</b><small>one of your places</small>` }));
   const look = q.length >= 3 && !X().place[q] && !picked[q];
   showDrop(inp, mine, look ? 'Searching the map…' : '');
   if (!look) return;
   const seq = ++dropSeq;
   dropTimer = setTimeout(async () => {
-    const hits = await nomSearch(q); if (seq !== dropSeq || dropFor !== inp) return;
-    const seen = new Set(mine.map(m => m.value)), more = [];
-    (hits || []).forEach(h => { const c = hitToCand(h, q.split(',')[0]); if (!c || seen.has(c.place)) return; seen.add(c.place); more.push({ value: c.place, cand: c, html: `<b>${esc(c.place)}</b><small>${esc(c.label)}</small>` }); });
-    showDrop(inp, mine.concat(more.slice(0, 6)), hits === null ? "Couldn't reach the map search. Check your connection." : more.length || mine.length ? '' : 'Nothing found. Try adding the state or country, or pick it on the map.');
+    const hits = await photonSearch(q, nearLL(inp)); if (seq !== dropSeq || dropFor !== inp) return;
+    const more = candsFrom(hits || [], q.split(',')[0]).filter(c => !mine.some(m => m.value === c.place)).map(c => ({ value: c.place, cand: c, html: `<b>${esc(c.place)}</b><small>${esc(c.label)}</small>` }));
+    showDrop(inp, mine.concat(more.slice(0, 6)), hits === null ? "No suggestions right now. Type the whole name and it's looked up when you save." : more.length || mine.length ? '' : 'Nothing found. Paste its Google Maps link, or pick it on the map.');
   }, 450);
+}
+async function linkInput(inp, link) {
+  const seq = ++dropSeq, was = inp.value; showDrop(inp, [], 'Reading that link…');
+  try {
+    const { options, find } = await fromLink(link); if (seq !== dropSeq || inp.value !== was) return;
+    if (find) { inp.value = find; return placeInput(inp); }
+    options.filter(o => o.cand).forEach(o => { picked[o.value] = o.cand; });
+    setPlaceValue(inp, options[0].value);
+    if (document.activeElement === inp) showDrop(inp, options.map(o => ({ value: o.value, html: `<b>${esc(o.value)}</b><small>${esc(o.note)}</small>` })), options.length > 1 ? 'Filled in the first one. Tap another if you meant that.' : '');
+  } catch (err) { if (seq === dropSeq && dropFor === inp) showDrop(inp, [], err.message); }
+}
+// where to look first: the trip's other places, else home
+function nearLL(inp) {
+  const f = inp.form, trip = f && f.elements.trip_id && X().trip[f.elements.trip_id.value];
+  return [...(f || document).querySelectorAll('input[data-place],input[list="placesList"]')].filter(i => i !== inp).map(i => X().ll[i.value] || (pickedPlace(i.value) || {}).ll).find(Boolean)
+    || (trip && X().ll[trip.place]) || X().ll[homeOn(S.today)] || X().ll[homeOn(S.today, S.me && S.me.id)];
 }
 const isPlaceBox = el => el && el.tagName === 'INPUT' && (el.getAttribute('list') === 'placesList' || el.dataset.place);
 document.addEventListener('focusin', e => {
@@ -1103,10 +1181,9 @@ function mapPick(_, el) {
     : el && (el.closest('div').parentElement || document).querySelector('input[data-place],input[list="placesList"]');
   if (!inp) return;
   const near = (spotMode && parseLL(inp.value)) || X().ll[inp.value] || (pickedPlace(inp.value) || {}).ll
-    || [...(inp.form || document).querySelectorAll('input[data-place],input[list="placesList"]')].map(i => X().ll[i.value]).find(Boolean)
-    || X().ll[homeOn(S.today)] || X().ll[homeOn(S.today, S.me && S.me.id)];
+    || nearLL(inp);
   const box = document.createElement('div'); box.className = 'map-pick';
-  box.innerHTML = `<div class="mp-card"><div class="mp-top"><input id="mpSearch" placeholder="Search for a town, park or address…" autocomplete="off"><button type="button" class="btn small" id="mpGo">Find</button><button type="button" class="icon" id="mpClose" aria-label="Close">✕</button></div>
+  box.innerHTML = `<div class="mp-card"><div class="mp-top"><input id="mpSearch" placeholder="Search, or paste a Google Maps link…" autocomplete="off"><button type="button" class="btn small" id="mpGo">Find</button><button type="button" class="icon" id="mpClose" aria-label="Close">✕</button></div>
     <div id="mpResults" class="mp-results"></div><div id="mpMap" class="mp-map"></div>
     <div class="mp-bottom"><div class="tiny muted" id="mpWhere">Tap the map where it is.</div>
       <div id="mpName" style="display:none"><label for="mpNameIn">Call it</label><input id="mpNameIn" autocomplete="off"><div id="mpChips" class="mp-chips"></div>
@@ -1119,22 +1196,15 @@ function mapPick(_, el) {
   let pin = null, cand = null, rseq = 0;
   const close = () => { m.remove(); box.remove(); };
   box.querySelector('#mpClose').onclick = close;
-  const drop = async (lat, lon, zoom) => {
+  const drop = async (lat, lon, zoom, opts) => {
     if (pin) pin.setLatLng([lat, lon]); else pin = L.circleMarker([lat, lon], { radius: 10, color: '#fff', weight: 3, fillColor: '#d9480f', fillOpacity: 1 }).addTo(m);
     if (zoom) m.setView([lat, lon], Math.max(m.getZoom(), zoom));
-    const ll = `${lat.toFixed(5)}, ${lon.toFixed(5)}`, seq = ++rseq;
-    box.querySelector('#mpWhere').textContent = 'Finding what\'s there…';
-    let j = null; try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=17&accept-language=en&lat=${lat}&lon=${lon}`); j = r.ok ? await r.json() : null; } catch (e) {}
-    if (seq !== rseq) return;
-    const g = addressToPlace((j && j.address) || {}), country = knownCountry(g.country);
-    if (spotMode) { cand = { latlong: ll, city: g.city || null, state: country === 'United States' ? g.state : null, country }; box.querySelector('#mpWhere').textContent = (j && j.display_name) || ll; box.querySelector('#mpName').style.display = ''; return; }
-    if (!country) { cand = null; box.querySelector('#mpWhere').textContent = j ? 'That spot isn\'t in a country on your list. Try tapping on land.' : 'Couldn\'t look that spot up (offline?). Try again.'; box.querySelector('#mpName').style.display = 'none'; return; }
-    const state = country === 'United States' ? g.state : null, tail = state || (country === 'United States' ? '' : country);
-    const town = g.city ? [g.city, tail].filter(Boolean).join(', ') : country;
-    const spot = j.name && j.name !== g.city ? [j.name, tail].filter(Boolean).join(', ') : null;
-    cand = { city: g.city || null, state, country, latlong: ll, town };
-    box.querySelector('#mpWhere').textContent = (j.display_name || town);
-    const chips = uniq([X().place[town] ? town : null, town, spot].filter(Boolean));
+    const seq = ++rseq; box.querySelector('#mpWhere').textContent = 'Finding what\'s there…';
+    const at = await whatsAt(lat, lon); if (seq !== rseq) return;
+    if (spotMode) { cand = at || { latlong: `${lat.toFixed(5)}, ${lon.toFixed(5)}` }; box.querySelector('#mpWhere').textContent = (at && at.label) || cand.latlong; box.querySelector('#mpName').style.display = ''; return; }
+    if (!at || !at.country) { cand = null; box.querySelector('#mpWhere').textContent = at ? 'That spot isn\'t in a country on your list. Try tapping on land.' : 'Couldn\'t look that spot up (offline?). Try again.'; box.querySelector('#mpName').style.display = 'none'; return; }
+    cand = at; box.querySelector('#mpWhere').textContent = at.label || at.town;
+    const mine = (opts || []).map(o => o.value), town = mine[0] || at.town, chips = uniq(mine.concat([X().place[at.town] ? at.town : null, at.town, at.spot].filter(Boolean)));
     box.querySelector('#mpChips').innerHTML = chips.map(c => `<button type="button" class="chip" data-v="${esc(c)}">${esc(c)}${X().place[c] ? ' ✓' : ''}</button>`).join('');
     box.querySelector('#mpNameIn').value = town;
     box.querySelector('#mpName').style.display = '';
@@ -1143,8 +1213,12 @@ function mapPick(_, el) {
   box.querySelector('#mpChips').onclick = e => { const b = e.target.closest('[data-v]'); if (b) box.querySelector('#mpNameIn').value = b.dataset.v; };
   const find = async () => {
     const q = box.querySelector('#mpSearch').value.trim(); if (!q) return;
-    const out = box.querySelector('#mpResults'); out.innerHTML = '<div class="pd-note">Searching…</div>';
-    const hits = await nomSearch(q);
+    const out = box.querySelector('#mpResults'), link = parseMapsLink(q); out.innerHTML = '<div class="pd-note">Searching…</div>';
+    if (link) {
+      try { const { options, find: name } = await fromLink(link); out.innerHTML = ''; if (options) return drop(...link.ll, 15, options); box.querySelector('#mpSearch').value = name; return find(); }
+      catch (err) { out.innerHTML = `<div class="pd-note">${esc(err.message)}</div>`; return; }
+    }
+    let hits = await nomSearch(q); if (!hits || !hits.length) hits = await photonSearch(q, near) || hits;
     out.innerHTML = (hits || []).slice(0, 6).map((h, i) => `<div class="pd-item" data-i="${i}"><small>${esc(h.display_name)}</small></div>`).join('') || `<div class="pd-note">${hits === null ? "Couldn't reach the map search." : 'Nothing found.'}</div>`;
     out.onclick = e => { const t = e.target.closest('[data-i]'); if (!t) return; const h = hits[+t.dataset.i]; out.innerHTML = ''; drop(+h.lat, +h.lon, h.addresstype === 'country' ? 5 : 13); };
   };
@@ -1153,10 +1227,7 @@ function mapPick(_, el) {
   box.querySelector('#mpUse').onclick = () => {
     if (spotMode) {
       if (!cand) return;
-      // a new place's town, state and country fill in from the spot when they're still empty
-      const f = inp.form, set = (k, v) => { const x = f && f.querySelector(`[name="${k}"]`); if (x && v && !x.value) x.value = v; };
-      set('city', cand.city); set('state', cand.state); if (cand.country && f && f.country && [...f.country.options].some(o => o.value === cand.country)) set('country', cand.country);
-      close(); inp.value = cand.latlong; inp.dispatchEvent(new Event('change', { bubbles: true })); return;
+      fillTown(inp.form, cand); close(); inp.value = cand.latlong; inp.dispatchEvent(new Event('change', { bubbles: true })); return;
     }
     const name = box.querySelector('#mpNameIn').value.trim(); if (!cand || !name) return;
     // a place you already have is used as it is; a new name gets its own pin here, inside its town if you have that town
@@ -1165,6 +1236,19 @@ function mapPick(_, el) {
   };
   if (!near) box.querySelector('#mpSearch').focus();
 }
+// a new place's town, state and country fill in from the spot when they're still empty
+function fillTown(f, at) {
+  const set = (k, v) => { const x = f && f.querySelector(`[name="${k}"]`); if (x && v && !x.value) x.value = v; };
+  set('city', at.city); set('state', at.state); if (at.country && f && f.country && [...f.country.options].some(o => o.value === at.country)) set('country', at.country);
+}
+// a Google Maps link pasted into a "Map spot (lat, long)" box turns into its coordinates
+document.addEventListener('input', async e => {
+  const inp = e.target; if (inp.name !== 'latlong') return;
+  const link = parseMapsLink(inp.value); if (!link || (link.ll && parseLL(inp.value))) return;
+  if (!link.ll) { toast(link.short ? "Google's short links can't be opened from here. Open it, then copy the long address from the top of the browser." : "There's no exact spot in that link. Click the place in Google Maps first.", true); return; }
+  inp.value = `${link.ll[0].toFixed(5)}, ${link.ll[1].toFixed(5)}`; inp.dispatchEvent(new Event('change', { bubbles: true }));
+  const at = await whatsAt(...link.ll); if (at) fillTown(inp.form, at);
+});
 // one save at a time: a double tap on Save used to add the same trip twice
 let saving = false;
 async function submit(fn) {
@@ -1436,7 +1520,7 @@ function placeForm({ id, prefill, after: then } = {}) {
   openSheet(id ? 'Edit place' : 'New place', `${datalists()}<form id="placeF">
     <div class="two">${field({ k: 'city', label: 'City or town', value: p.city })}${field({ k: 'state', label: 'US state', value: p.state })}</div>
     ${field({ k: 'country', label: 'Country', type: 'select', options: [''].concat(countries), value: p.country })}
-    ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82', hint: `${spotLink} · <a href="#" id="useHere">Use where I am now</a>` })}
+    ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82, or a Google Maps link', hint: `${spotLink} · <a href="#" id="useHere">Use where I am now</a>` })}
     ${field({ k: 'parent', label: 'Inside a town? (optional)', value: p.parent, list: 'placesList', ph: 'For a spot like a church or a house: its town', hint: 'A spot keeps its own pin; its nights and stats count for the town.' })}
     ${id ? '' : field({ k: 'place', label: 'Name (optional)', value: p.place, ph: 'Leave blank for "City, State" or "City, Country"' })}
     <button class="btn" style="width:100%;margin-top:16px">Save place</button></form>
