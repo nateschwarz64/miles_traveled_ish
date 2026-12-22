@@ -17,21 +17,21 @@ It runs on two free services:
 2. Open **SQL Editor → New query**. Paste in all of `supabase/schema.sql` and click **Run**.
 3. Start a new query with all of `supabase/seed.sql` and run it. This loads your 74 trips, 364 flights and drives, 138 stays, 125 places and the people you traveled with.
 4. Start a new query with `supabase/seed-google-earth.sql` and run it. This loads your Google Earth folders and 603 pins.
-5. Open **Project Settings → API**. Copy the **Project URL** and the **anon public** key.
+5. Open **Project Settings → API Keys**. Copy the **Project URL** and the **publishable** key (sb_publishable_…).
 
 The seed files hold personal travel data, so they are kept out of this repository. Generate them with `tools/export_seed.py`.
 
 ### 2. Point the app at it
-`web/config.js` holds the project URL and anon key:
+`web/config.js` holds the project URL and publishable key:
 
 ```js
 window.TRAVEL_CONFIG = {
   supabaseUrl: 'https://abcdefgh.supabase.co',
-  supabaseAnonKey: 'eyJhbGciOi...',
+  supabaseAnonKey: 'sb_publishable_...',
 };
 ```
 
-The anon key is safe to put on a public site. The database only answers emails that are listed in the people table.
+The publishable key is safe to put on a public site. The database only answers emails that are listed in the people table.
 
 ### 3. Put it online
 The app is hosted on **GitHub Pages** at https://nateschwarz64.github.io/miles_traveled_ish/. The workflow in `.github/workflows/pages.yml` publishes the `web` folder every time `main` changes, with no build step. To set it up once: in the repo go to **Settings → Pages** and set **Source** to **GitHub Actions**.
