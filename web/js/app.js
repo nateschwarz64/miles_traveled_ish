@@ -4,6 +4,7 @@ import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween,
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
 import { checkTrip } from './check.js';
+import { hereBy, membersAt, familyGroups, familyOn, homesLived, whoGroups, familyMoments } from './store.js';
 import { parseMapsLink, photonHit, photonUrl } from './placelink.js';
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
@@ -623,7 +624,7 @@ function tripHtml(id) {
 // one ended) are flagged so they can be filled in.
 const townOf = p => (X().place[p] || {}).parent || p;
 const samePlace = (a, b) => !!a && !!b && (a === b || townOf(a) === townOf(b));
-function homeOn(d, pid = S.focus) { const hs = D().homes.filter(h => h.person_id === pid && (!d || h.from_date <= d)).sort((a, b) => a.from_date < b.from_date ? -1 : 1); return (hs[hs.length - 1] || {}).place || ''; }
+function homeOn(d, pid = S.focus) { const hs = homesLived(pid).filter(h => !d || h.from_date <= d); return (hs[hs.length - 1] || {}).place || ''; }
 // home for a trip: whoever you're viewing if they went, otherwise the first person on it with a home logged
 // (filling in a trip for someone else used to start from a blank place and fail to save)
 function tripHome(id, d) {
@@ -895,16 +896,8 @@ function readForm(root) {
 // tap faces to say who was there; type a new name to add someone
 const isGroup = id => P0(id).kind === 'group';
 const membersOf = id => (P0(id).members || []).filter(m => X().person[m]);
-// a group as it was on a day: members born after it (birthday later than the date) weren't part of it yet
+// for filling in who came: only a known birthday leaves someone off
 const bornBy = (id, d) => !isDate(d) || !isDate(P0(id).birthday) || P0(id).birthday <= d;
-const membersAt = (id, d) => membersOf(id).filter(m => bornBy(m, d));
-// who → groups that are all there on that day (biggest first) plus whoever is left over
-function whoGroups(who, d) {
-  const left = new Set(who), out = [];
-  D().people.filter(p => p.kind === 'group').map(p => ({ p, m: membersAt(p.id, d) })).filter(x => x.m.length >= 2).sort((a, b) => b.m.length - a.m.length)
-    .forEach(x => { if (x.m.every(m => left.has(m))) { out.push(x.p); x.m.forEach(m => left.delete(m)); } });
-  return { groups: out, rest: who.filter(id => left.has(id)) };
-}
 const pickChip = (id, on) => `<label>${avatar(id, 24)}<input type="checkbox" name="people" value="${esc(id)}" ${on ? 'checked' : ''}>${esc(P0(id).name)}</label>`;
 function peoplePicker(selected = []) {
   const ids = uniq(selected.concat(X().family.map(p => p.id)).concat(companions(S.focus).map(c => c.id))).filter(id => !isGroup(id)).slice(0, Math.max(16, selected.length));
@@ -2012,7 +2005,7 @@ function profileGaps() {
     if (fam && !p.email) miss.push('email');
     if ((fam || gs.length) && !isDate(p.birthday)) miss.push(gs.length && !fam ? 'birthday (in ' + gs.join(', ') + ')' : 'birthday');
     else if (isDate(p.birthday) && p.birthday.slice(5) === '01-01') miss.push('check birthday (Jan 1 looks like a stand-in)');
-    if (fam && !homesOf(p.id).length) miss.push('home ledger');
+    if (fam && !homesLived(p.id).length) miss.push('home ledger');
     if (fam && !p.photo) miss.push('photo');
     return { p, miss };
   }).filter(r => r.miss.length);
@@ -2082,7 +2075,7 @@ function personHtml(id) {
   const Q = p.kind === 'family' ? person(id) : null;
   const longest = legs.slice().sort((a, b) => num(b.miles) - num(a.miles))[0];
   return `<div class="row" style="gap:16px;align-items:center">${avatar(p, 92)}<div class="grow"><h2 style="margin:0">${esc(p.name)}</h2>
-      <div class="small muted">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' : 'Travel companion'}${p.email ? ' · ' + esc(p.email) : ''}</div>
+      <div class="small muted">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' + (isDate(p.started) ? ` · since ${niceDate(p.started)}` : '') : 'Travel companion'}${p.email ? ' · ' + esc(p.email) : ''}</div>
       <div class="row wrap" style="gap:6px;margin-top:8px"><button class="btn small ghost" data-click="facePhoto" data-arg="${esc(id)}">📷 ${p.photo ? 'Change' : 'Add'} photo</button><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Edit</button>
       ${p.kind === 'family' && id !== S.focus ? `<button class="btn small gold" data-click="focus" data-arg="${esc(id)}">View as ${esc(p.name)}</button>` : ''}</div></div></div>
     ${p.kind === 'group' ? `<div class="section"><h3>Who's in it</h3><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Change</button></div>${membersOf(id).length ? `<div class="people-grid">${membersOf(id).map(m => `<div class="person" data-click="person" data-arg="${esc(m)}">${avatar(m, 56)}<div class="n">${esc(P0(m).name)}</div></div>`).join('')}</div>` : '<div class="empty">No one yet. Tap Change to pick who\'s in this group.</div>'}` : ''}
@@ -2117,6 +2110,7 @@ function personForm(id, kind) {
     ${field({ k: 'kind', label: 'This is', type: 'select', options: [['person', 'A travel companion'], ['family', 'Family with their own login, map and stats'], ['group', 'A group of people (like Family or a team)']], value: p.kind })}
     <div data-show="group"><label>Who's in it</label><div class="pick" id="memberPick" data-skip>${everyone.map(x => `<label>${avatar(x.id, 24)}<input type="checkbox" name="members" value="${esc(x.id)}" ${mem.includes(x.id) ? 'checked' : ''}>${esc(x.name)}</label>`).join('')}</div>
       <div class="row" style="margin-top:6px" data-skip><input id="newMemberName" placeholder="Add someone new…"><button type="button" class="btn small ghost" data-click="addMember">Add</button></div>
+      ${'started' in (D().people[0] || {}) ? field({ k: 'started', label: 'Began on (optional)', type: 'date', value: p.started, hint: 'For a new family, the wedding day. Before it, replays show everyone with the family they grew up in. Kids join on their birthday.' }) : ''}
       <p class="tiny muted" style="margin:6px 0 0">On any flight, drive or stay, tap the group to tick everyone in it at once. Each person still counts on their own.</p>
       ${tagged ? `<label class="check" data-skip style="margin-top:8px"><input type="checkbox" id="tagPast"> Also add these people to the ${tagged} trips already labeled ${esc(p.name)}</label>` : ''}</div>
     ${isAdmin() ? `<div data-show="family">${field({ k: 'email', label: 'Email they sign in with', type: 'email', value: p.email, hint: 'Adding an email lets them sign in and see the app.' })}
@@ -2136,7 +2130,7 @@ function personForm(id, kind) {
       else if (!id) rec.side = S.side === 'all' ? sidesOf(S.me)[0] : S.side;
       if (S.dbVersion < 29) { delete rec.side; delete rec.admin; }
       if (rec.kind === 'group') { rec.members = [...f.querySelectorAll('#memberPick input:checked')].map(i => i.value); rec.birthday = null; }
-      else if (p.kind === 'group') rec.members = [];
+      else { if (p.kind === 'group') rec.members = []; delete rec.started; }
       rec.id = id || rec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30) + '-' + newId().slice(0, 3);
       try { await save('people', rec); }
       catch (err) { if (/members/.test(err.message)) throw new Error('Run update 14 in Supabase first, then save the group again.'); throw err; }
@@ -2960,7 +2954,7 @@ function playShow() {
 function placeOn(pid, d) {
   const s = person(pid).stays.find(x => x.arrive <= d && d < x.leave);
   if (s) return { place: s.place, trip: s.trip_id, transit: !!s.in_transit };
-  const h = homesOf(pid).filter(x => x.from_date <= d).pop();
+  const h = homesLived(pid).filter(x => x.from_date <= d).pop();
   return h ? { place: h.place, home: true } : null;
 }
 // Everyone on any date, on one map: big names, that night's trips, and photos taken that day
@@ -2979,7 +2973,7 @@ function startOnDate(d) {
     if (st.stop) return;
     d = onDateLast = day > S.today ? S.today : day; g.clearLayers();
     const at = {}, unknown = [];
-    ids.filter(id => bornBy(id, d)).forEach(id => { const w = placeOn(id, d), ll = w && X().ll[w.place]; if (!ll) return unknown.push(id); const k = w.place; (at[k] = at[k] || { ll, who: [], trips: new Set() }).who.push(id); if (w.trip && X().trip[w.trip]) at[k].trips.add(w.trip); });
+    ids.filter(id => hereBy(id, d)).forEach(id => { const w = placeOn(id, d), ll = w && X().ll[w.place]; if (!ll) return unknown.push(id); const k = w.place; (at[k] = at[k] || { ll, who: [], trips: new Set() }).who.push(id); if (w.trip && X().trip[w.trip]) at[k].trips.add(w.trip); });
     const spots = Object.entries(at).sort((a, b) => b[1].who.length - a[1].who.length);
     // one label each, on the copy of the world the map is about to show (the same sum fitWorld does)
     const from = spots.length ? lngWindow(spots.map(([, a]) => a.ll)).start - .006 : 0;
@@ -3455,7 +3449,8 @@ function spreadPills() {
   const pills = [];
   box.querySelectorAll('.grp-mark').forEach(el => {
     const p = L.DomUtil.getPosition(el), pill = el.querySelector('.grp-pill'); if (!p || !pill) return;
-    const x = p.x + pane.x, y = p.y + pane.y; if (x < -600 || x > W + 10 || y < -10 || y > H + 10) return;
+    const x = p.x + pane.x, y = p.y + pane.y, gone = x < -10; if (pill._gone !== gone) { pill._gone = gone; el.style.visibility = gone ? 'hidden' : ''; } // on a copy of the world off to the left
+    if (gone || x > W + 10 || y < -10 || y > H + 10) return;
     if (pill._forW !== W) { pill._forW = W; pill._w = pill.offsetWidth; pill._h = pill.offsetHeight; } // measured once per label
     pills.push({ el, pill, x, y, w: pill._w, h: pill._h, moving: el.classList.contains('moving') });
   });
@@ -3482,12 +3477,14 @@ function pillMaker() {
   const col = id => personColor(P0(id)), first = id => esc(String(P0(id).name || '').split(' ')[0]);
   // name a bunch of people: a whole group shows as its name ("👥 Family + Jim"), otherwise first names
   // (the number at the end of a group's name goes: "Larson Family 5" reads as "Larson Family")
-  const label = (who, d, all) => { const { groups, rest } = whoGroups(who, d); if (!groups.length) return who.length > 3 && !all ? `${who.slice(0, 2).map(first).join(' + ')} + ${who.length - 2} more` : who.map(first).join(' + ');
-    return groups.map(p => '👥 ' + esc(String(p.name).replace(/\s*\d+$/, ''))).concat(rest.length > 2 && !all ? [rest.length + ' more'] : rest.map(first)).join(' + '); };
-  // each household has its own color around the label; a mix of households stays neutral
-  const house = {}; X().familyClusters.forEach((c, k) => { if (c.id) c.people.forEach(p => house[p.id] = HOUSE_COLORS[k % HOUSE_COLORS.length]); });
-  const ring = who => house[who[0]] && who.every(id => house[id] === house[who[0]]) ? house[who[0]] : '';
-  const dotIcon = (who, emoji, d) => L.divIcon({ className: 'grp-mark' + (emoji ? ' moving' : ''), iconSize: null, html: `<i class="grp-stem"></i><span class="grp-pill${whoGroups(who, d).groups.length ? ' whole' : ''}"${ring(who) ? ` style="--ring:${ring(who)}"` : ''}>${emoji ? `<i>${emoji}</i>` : ''}${who.map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${label(who, d)}</em></span>` });
+  const label = (who, d, all) => { const { groups, rest, whole } = whoGroups(who, d); if (!groups.length) return who.length > 3 && !all ? `${who.slice(0, 2).map(first).join(' + ')} + ${who.length - 2} more` : who.map(first).join(' + ');
+    // on the map, two groups are as much as a label can hold
+    if (groups.length > 2 && !all) { const two = new Set(groups.slice(0, 2).flatMap(g => membersAt(g.id, d))); rest.splice(0, rest.length, ...who.filter(id => !two.has(id))); groups.length = 2; }
+    return groups.map(p => '👥 ' + (p.id === whole ? 'Whole ' : '') + esc(String(p.name).replace(/\s*\d+$/, ''))).concat(rest.length > 2 && !all ? [rest.length + ' more'] : rest.map(first)).join(' + '); };
+  // each family has its own color around the label, and people change color when they start their own; a mix stays neutral
+  const hues = {}; X().familyClusters.map(c => c.id).concat(familyGroups().map(x => x.g.id)).filter(Boolean).forEach(id => { if (!hues[id]) hues[id] = HOUSE_COLORS[Object.keys(hues).length % HOUSE_COLORS.length]; });
+  const ring = (who, d) => { const fam = familyOn(who[0], d); return fam && who.every(id => familyOn(id, d) === fam) ? hues[fam.id] : ''; };
+  const dotIcon = (who, emoji, d) => L.divIcon({ className: 'grp-mark' + (emoji ? ' moving' : ''), iconSize: null, html: `<i class="grp-stem"></i><span class="grp-pill${whoGroups(who, d).groups.length ? ' whole' : ''}"${ring(who, d) ? ` style="--ring:${ring(who, d)}"` : ''}>${emoji ? `<i>${emoji}</i>` : ''}${who.slice(0, 8).map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${label(who, d)}</em></span>` });
   return { col, label, dotIcon };
 }
 function startGroupReplay(ids) {
@@ -3518,14 +3515,17 @@ function startGroupReplay(ids) {
   $('#gpStop').onclick = () => { stopReplay(); drawMap(); };
   $('#gpBack').onclick = () => startFamilyPaths();
   famFoldWire(bar);
-  // everyone starts on the map where their first flight or drive leaves from, so their label is there from the start
-  legs.forEach(x => x.who.forEach(id => { if (!where[id]) where[id] = { ll: x.e[0], key: x.l.from_place || x.e[0].join(',') }; }));
+  // everyone starts at home, or with no home saved, where their first flight or drive leaves from, so their label is there from the start
+  const day0 = steps[0].d, homeBy = (id, d) => homesLived(id).filter(h => h.from_date <= d && X().ll[h.place]).pop(), atHome = (h, since) => ({ ll: X().ll[h.place], key: h.place, since });
+  legs.forEach(x => x.who.forEach(id => { if (where[id]) return; const h = homeBy(id, day0); where[id] = h ? atHome(h, day0) : { ll: x.e[0], key: x.l.from_place || x.e[0].join(','), since: day0 }; }));
+  // someone who moved house without a logged trip is at the new home from that day (unless they're away on a stay)
+  const moveHouse = d => Object.keys(where).forEach(id => { const h = homeBy(id, d); if (h && h.from_date > where[id].since && !(placeOn(id, d) || {}).trip) where[id] = atHome(h, h.from_date); });
   // everyone not moving right now, grouped by where they are. Markers that haven't changed are left alone,
   // so labels stay put instead of blinking off and on at every step.
   const still = new Map();
   const drawStill = (moving, d) => {
-    const at = {};
-    Object.entries(where).forEach(([id, w]) => { if (moving.has(id)) return; (at[w.key] = at[w.key] || { ll: w.ll, who: [] }).who.push(id); });
+    const at = {}; if (d) moveHouse(d);
+    Object.entries(where).forEach(([id, w]) => { if (moving.has(id) || !hereBy(id, d)) return; (at[w.key] = at[w.key] || { ll: w.ll, who: [] }).who.push(id); });
     still.forEach((m, k) => { if (!at[k]) { marks.removeLayer(m.marker); still.delete(k); } });
     Object.entries(at).forEach(([k, a]) => {
       const sig = a.who.join(',') + '|' + label(a.who, d), old = still.get(k);
@@ -3536,8 +3536,18 @@ function startGroupReplay(ids) {
     spreadPills();
   };
   let i = 0, lastD = null;
+  // weddings and births along the way get a moment of their own
+  const moments = familyMoments(ids, steps[0].d, mapOpts.year === 'All' ? S.today : `${mapOpts.year}-12-31`);
   const nextStep = () => {
     if (st.stop) return;
+    if (lastD && moments.length && (i >= steps.length || moments[0].d <= steps[i].d)) {
+      const m = moments.shift(); lastD = m.d;
+      // a new baby appears where their family is
+      const kin = m.kind === 'born' && ((familyOn(m.id, m.d) || {}).members || []).find(x => x !== m.id && where[x]); if (kin) where[m.id] = { ...where[kin], since: m.d };
+      $('#gpDate').textContent = `${MONTHS[Number(m.d.slice(5, 7)) - 1]} ${m.d.slice(0, 4)}`;
+      $('#gpSub').textContent = m.kind === 'born' ? `👶 ${P0(m.id).name} is born` : `💍 ${P0(m.id).name} begins`;
+      drawStill(new Set(), m.d); setTimeout(nextStep, 1800 / st.speed); return;
+    }
     if (i >= steps.length) { $('#gpSub').textContent = `Done! ${legs.length} flights and drives.`; drawStill(new Set(), lastD); return; }
     const step = steps[i++], gap = lastD ? daysBetween(lastD, step.d) : 0; lastD = step.d;
     const run = () => {
@@ -3556,7 +3566,7 @@ function startGroupReplay(ids) {
         st.miles = m0 + add * k; $('#gpMiles').textContent = fmt(st.miles);
         if (k < 1) return requestAnimationFrame(tick);
         // hand the travelers straight back to a still marker where they landed, so their label never disappears
-        anims.forEach(a => { g.removeLayer(a.m); a.x.who.forEach(id => where[id] = { ll: a.x.e[1], key: a.x.l.to_place || a.x.e[1].join(',') }); });
+        anims.forEach(a => { g.removeLayer(a.m); a.x.who.forEach(id => where[id] = { ll: a.x.e[1], key: a.x.l.to_place || a.x.e[1].join(','), since: step.d }); });
         drawStill(new Set(), step.d);
         setTimeout(nextStep, 140 / st.speed);
       };
@@ -3583,7 +3593,7 @@ function missingInfo() {
   g.push({ title: 'Stays with estimated dates', items: P.stays.filter(s => s.confidence && s.confidence !== 'Exact').map(s => ({ label: s.place, sub: `${niceDate(s.arrive)} · ${(X().trip[s.trip_id] || {}).name || ''}`, click: 'editStay', arg: s.id })) });
   g.push({ title: 'Spots still on their town\'s pin', items: spotsToPlace().map(p => ({ label: p.place, sub: 'in ' + p.parent, click: 'editPlace', arg: p.place })) });
   g.push({ title: 'Places with no map spot', items: D().places.filter(p => !parseLL(p.latlong)).map(p => ({ label: p.place, sub: '', click: 'editPlace', arg: p.place })) });
-  g.push({ title: 'Family with an empty home ledger', items: X().family.filter(p => !homesOf(p.id).length).map(p => ({ label: p.name, sub: 'Add where they lived', click: 'person', arg: p.id })) });
+  g.push({ title: 'Family with an empty home ledger', items: X().family.filter(p => !homesLived(p.id).length).map(p => ({ label: p.name, sub: 'Add where they lived', click: 'person', arg: p.id })) });
   g.push({ title: 'People with no photo', items: companions(S.focus).filter(c => !P0(c.id).photo && P0(c.id).kind !== 'group').map(c => ({ label: P0(c.id).name, sub: `${fmt(c.miles)} mi together`, click: 'person', arg: c.id })) });
   return g.filter(x => x.items.length);
 }
@@ -3651,7 +3661,7 @@ function homeLedger(pid) {
   const hs = homesOf(pid), name = esc(P0(pid).name);
   return `<div class="section"><h3>Home ledger</h3><div class="row" style="gap:6px"><button class="btn small ghost" data-click="copyHomes" data-arg="${esc(pid)}">Same as…</button><button class="btn small ghost" data-click="newHome" data-arg="${esc(pid)}">+ Home</button></div></div>
     <div class="card list">${hs.map((h, i) => `<div class="item tap" data-click="editHome" data-arg="${esc(h.id)}"><div class="grow"><div class="t">${esc(h.place)}</div><div class="s">${niceDate(h.from_date)} – ${hs[i + 1] ? niceDate(addDays(hs[i + 1].from_date, -1)) : 'now'}</div></div>›</div>`).join('')
-      || `<div class="empty">Add where ${name} lived, so nights at home don't count as travel. Use "Same as…" to copy a parent's or partner's homes.</div>`}</div>`;
+      || (homesLived(pid).length ? `<div class="empty">Nothing saved, so ${name} lives with ${esc(P0(homesLived(pid)[0].with).name)} from ${niceDate(homesLived(pid)[0].from_date)}. Add a home if that's not right.</div>` : '') || `<div class="empty">Add where ${name} lived, so nights at home don't count as travel. Use "Same as…" to copy a parent's or partner's homes.</div>`}</div>`;
 }
 function homeForm(pid, hid) {
   const h = hid ? D().homes.find(x => x.id === hid) : {}; pid = pid || h.person_id;

@@ -236,12 +236,12 @@ body.map-fs { overflow: hidden; }
 @media (min-width: 1200px) { #mapWrap.fullscreen .replay.on-date { width: 720px; } #mapWrap.fullscreen .replay .od-list { font-size: 20px; } #mapWrap.fullscreen .replay .od-list b { font-size: inherit; } #mapWrap.fullscreen .replay .od-pics img { height: 170px; } }
 .grp-mark { background: none; border: 0; }
 .grp-mark { font: 600 12px/1.2 system-ui, sans-serif; }
-.grp-pill { position: relative; display: inline-flex; align-items: center; gap: .2em; transform: translate(-8px, -50%); transition: transform .16s ease-out; padding: .22em .65em .22em .3em; border-radius: 999px; background: rgba(255,255,255,.95);
+.grp-pill { position: relative; box-sizing: border-box; max-width: calc(100vw - 12px); display: inline-flex; align-items: center; gap: .2em; transform: translate(-8px, -50%); transition: transform .16s ease-out; padding: .22em .65em .22em .3em; border-radius: 999px; background: rgba(255,255,255,.95);
   box-shadow: 0 0 0 .14em var(--ring, rgba(31,42,68,.25)), 0 1px 4px rgba(0,0,0,.35); white-space: nowrap; color: #1f2a44; }
 .grp-pill b { width: 1em; height: 1em; border-radius: 50%; border: .14em solid #fff; display: inline-block; flex: none; }
 .grp-pill b + b { margin-left: -.5em; }
 .grp-pill i { font-style: normal; font-size: 1.15em; margin-right: .15em; }
-.grp-pill em { font-style: normal; margin-left: .3em; }
+.grp-pill em { font-style: normal; margin-left: .3em; overflow: hidden; text-overflow: ellipsis; }
 .grp-pill.whole { --ring: #eda100; background: #fff4d6; }
 /* the line from a label that stepped aside back to where the person is */
 .grp-stem { position: absolute; left: -1px; width: 2px; height: 0; background: #1f2a44; opacity: .75; display: none; }

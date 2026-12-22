@@ -12,6 +12,7 @@ create table if not exists people (
   birthday date,
   notes text,
   members text[] default '{}',                  -- for a group: people.id of everyone in it
+  started date,                                 -- for a family group: the wedding day; before it the group doesn't exist yet
   side text default '1',                        -- side of the family: '1', '2' or 'both'
   admin boolean default false,                  -- admins invite people and choose their side
   created_at timestamptz default now()
