@@ -224,12 +224,31 @@ body.map-fs { overflow: hidden; }
 .replay .fam-chip.on { background: var(--c); color: #fff; }
 .replay .fam-chip.quick { border-style: dashed; }
 .grp-mark { background: none; border: 0; }
-.grp-pill { display: inline-flex; align-items: center; gap: 2px; transform: translate(-8px, -50%); padding: 2px 6px 2px 3px; border-radius: 999px; background: rgba(255,255,255,.92); box-shadow: 0 1px 4px rgba(0,0,0,.35); white-space: nowrap; font: 600 10px/1.2 system-ui, sans-serif; color: #1f2a44; }
-.grp-pill b { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid #fff; display: inline-block; }
-.grp-pill b + b { margin-left: -4px; }
-.grp-pill i { font-style: normal; font-size: 12px; margin-right: 2px; }
-.grp-pill em { font-style: normal; margin-left: 3px; }
-.grp-pill.whole { background: #fff4d6; box-shadow: 0 0 0 1.5px #eda100, 0 1px 4px rgba(0,0,0,.35); font-size: 11px; }
+.grp-mark { font: 600 12px/1.2 system-ui, sans-serif; }
+.grp-pill { position: relative; display: inline-flex; align-items: center; gap: .2em; transform: translate(-8px, -50%); transition: transform .16s ease-out; padding: .22em .65em .22em .3em; border-radius: 999px; background: rgba(255,255,255,.95);
+  box-shadow: 0 0 0 .14em var(--ring, rgba(31,42,68,.25)), 0 1px 4px rgba(0,0,0,.35); white-space: nowrap; color: #1f2a44; }
+.grp-pill b { width: 1em; height: 1em; border-radius: 50%; border: .14em solid #fff; display: inline-block; flex: none; }
+.grp-pill b + b { margin-left: -.5em; }
+.grp-pill i { font-style: normal; font-size: 1.15em; margin-right: .15em; }
+.grp-pill em { font-style: normal; margin-left: .3em; }
+.grp-pill.whole { --ring: #eda100; background: #fff4d6; }
+/* the line from a label that stepped aside back to where the person is */
+.grp-stem { position: absolute; left: -1px; width: 2px; height: 0; background: #1f2a44; opacity: .75; display: none; }
+.grp-stem.up, .grp-stem.down { display: block; }
+.grp-stem::after { content: ''; position: absolute; left: -3px; width: 8px; height: 8px; border-radius: 50%; background: #1f2a44; box-shadow: 0 0 0 2px #fff; }
+.grp-stem.up::after { bottom: -4px; } .grp-stem.down::after { top: -4px; }
+@media (min-width: 900px) { .grp-mark { font-size: 16px; } #mapWrap.fullscreen .grp-mark { font-size: clamp(17px, 1.35vw, 40px); } }
+@media (prefers-reduced-motion: reduce) { .grp-pill { transition: none; } }
+/* a replay on a computer or TV: filters out of the way until the mouse moves, and text you can read from the couch */
+.replaying #mapWrap.fullscreen .map-panel, .replaying #mapWrap.fullscreen .leaflet-control-container .leaflet-top { opacity: 0; pointer-events: none; transition: opacity .3s; }
+.replaying.show-ui #mapWrap.fullscreen .map-panel, .replaying.show-ui #mapWrap.fullscreen .leaflet-control-container .leaflet-top { opacity: 1; pointer-events: auto; }
+.plane-icon span { display: inline-block; }
+@media (min-width: 1200px) {
+  #mapWrap.fullscreen .plane-icon span { transform: scale(1.9); }
+  #mapWrap.fullscreen .replay { font-size: 18px; padding: 14px 20px; } #mapWrap.fullscreen .replay b { font-size: 32px; } #mapWrap.fullscreen .replay .s { font-size: 18px; }
+  #mapWrap.fullscreen .replay button { font-size: 18px; } #mapWrap.fullscreen .replay .fam-chip { font-size: 16px; } #mapWrap.fullscreen .fam-chips { max-height: 124px; }
+  #mapWrap.fullscreen .replay.wwi:has(.fam-chips) { width: min(900px, calc(100% - 20px)); }
+}
 .cross-star { color: #eda100; font-size: 18px; line-height: 18px; text-align: center; text-shadow: 0 0 3px #000, 0 0 6px rgba(0,0,0,.5); }
 .fly-canvas { position: absolute; inset: 0; }
 .fly-title { position: absolute; top: 0; left: 0; right: 0; padding: 16px 56px 28px 16px; z-index: 2; display: flex; flex-direction: column; gap: 2px; font-family: var(--mono);
