@@ -3,6 +3,7 @@ import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween,
   cachedJson, arc, arcLines, splitDateline, wrapLng, unwrapLine, lngWindow, simplify, onVisible, EARTH, MOON, LIGHT_MPS, SCHENGEN, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, schengenUsed, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = ['Exact', 'Estimated', 'Rough guess'];
+import { checkTrip } from './check.js';
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
@@ -607,6 +608,7 @@ function tripHtml(id) {
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
     ${(X().summitsByTrip.get(id) || []).length ? `<div class="section"><h3>Summits (${(X().summitsByTrip.get(id) || []).length})</h3></div><div class="card list">${(X().summitsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1).map(summitRow).join('')}</div>` : ''}
     <div class="section"><h3>Route</h3><span class="small muted">${legs.length} flights, drives and hikes · ${fmt(nightsN)} nights</span></div>
+    ${checkCard(id)}
     ${routeHtml(id)}
     ${(() => { const td = travelDays(X().legsByTrip.get(id) || []); return td.length ? `<div class="section"><h3>Travel days</h3><span class="kicker">${td.length}</span></div><div class="card list">${td.map(t => `<div class="item tap" data-click="travelDay" data-arg="${esc(t.id)}"><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}</div></div><b class="mono">${t.hours ? (t.est ? '~' : '') + fmt1(t.hours) + ' h' : ''}</b><span class="icon">›</span></div>`).join('')}</div>` : ''; })()}
     ${t.status === 'Planned' || (t.start_date && t.start_date >= S.today) ? `<div class="section"><h3>Packing list</h3><span class="small muted">${checked.size}/${pack.length}</span></div>
@@ -644,6 +646,61 @@ function tripStops(id) {
   // nights with no travel logged into them still show, in date order
   stays.filter(s => !used.has(s.id)).forEach(s => { const k = out.findIndex((x, i) => i && x.date && x.date > s.arrive); out.splice(k < 0 ? out.length : k, 0, { kind: 'stop', place: s.place, stay: s, date: s.arrive }); });
   return { stops: out, undated, last: out.filter(x => x.kind !== 'gap').pop() || {} };
+}
+// ------------------------------------------------------------------ trip check (see check.js)
+// What it found, in words, with one button that fixes it
+const firstNames = ids => { const n = ids.map(p => String(P0(p).name || '').split(' ')[0]); return n.length > 1 ? n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] : n[0] || ''; };
+const checkNote = x => {
+  const on = niceDate(x.date), at = p => esc(town1(p)), ride = l => l.mode === 'Flight' ? 'flight' : l.mode === 'Car' ? 'drive' : l.mode === 'Hike' ? 'hike' : l.mode.toLowerCase();
+  if (x.kind === 'return') return { t: `No way back from ${at(x.from)}`, s: `${on}. The next ${ride(x.leg)} starts in ${at(x.to)}.`, b: '+ Add the way back' };
+  if (x.kind === 'break') return { t: `Nothing between ${at(x.from)} and ${at(x.to)}`, s: `The ${ride(x.leg)} on ${on} starts in ${at(x.to)}.`, b: '+ Add it' };
+  if (x.kind === 'night') return { t: `Slept in ${at(x.to)}, but the trip had got to ${at(x.from)}`, s: `Night of ${on}`, b: 'Change the night' };
+  if (x.kind === 'blank') return { t: `${x.nights} night${x.nights === 1 ? '' : 's'} in ${at(x.from)} not logged for ${esc(firstNames(x.who))}`, s: `From ${on}. Until then the app puts ${x.who.length > 1 ? 'them' : esc(firstNames(x.who))} back home.`, b: `+ Add ${x.nights === 1 ? 'the night' : 'the nights'}` };
+  return { t: `${esc(firstNames(x.who))} ${x.who.length > 1 ? 'are' : 'is'} also on ${esc(x.to)}`, s: `Both trips cover ${on}`, b: 'Open it' };
+};
+const town1 = p => String(p || '?').split(',')[0];
+const checkKey = x => [x.kind, x.date, x.from, x.to].join('|');
+const checkRows = (id, list) => list.map(x => { const n = checkNote(x); return `<div class="item"><span class="icon">⚠</span><div class="grow"><div class="t">${n.t}</div><div class="s">${n.s}</div></div><button class="btn small ghost" data-click="fixCheck" data-arg="${esc(JSON.stringify([id, checkKey(x)]))}">${n.b}</button></div>`; }).join('');
+function checkCard(id) {
+  const list = checkTrip(id); if (!list.length) return '';
+  return `<div class="card list check-card"><div class="item"><div class="grow"><b>${list.length} thing${list.length === 1 ? '' : 's'} to check</b><div class="s">Fix ${list.length === 1 ? 'it' : 'these'} and the replays won't jump.</div></div></div>${checkRows(id, list)}</div>`;
+}
+function fixCheck(arg) {
+  const [id, key] = JSON.parse(arg), x = checkTrip(id).find(y => checkKey(y) === key); if (!x) return refresh();
+  const l = x.after;
+  if (x.kind === 'clash') return tripDetail(x.trip);
+  if (x.kind === 'night') return dayNight(`${id}|${x.date}`);
+  // there and back by car, bus or boat: the same way in reverse. Anything else opens the form, filled in.
+  if (x.kind === 'return' && l.mode !== 'Flight' && samePlace(l.from_place, x.to)) return submit(async () => {
+    await save('legs', { id: newId(), trip_id: id, mode: l.mode, date: x.date, from_place: l.to_place, to_place: x.to, miles: l.miles, miles_source: l.miles_source || null, people: (l.ownPeople || []).slice(), date_confidence: l.date_confidence || 'Exact' });
+    toast(`Added the way back to ${town1(x.to)}`); refresh();
+  });
+  if (x.kind === 'return' || x.kind === 'break') return nextStop(id, { from: x.from, to: x.to, date: x.date, nights: 0, title: 'Fill the gap' });
+  submit(async () => {
+    const end = addDays(x.date, x.nights), stays = X().staysByTrip.get(id) || [];
+    // someone else on the trip already has exactly these nights: add the others to them
+    const theirs = stays.filter(s => s.arrive >= x.date && s.leave <= end && s.arrive < s.leave && s.people.some(p => has(l, p) && has(x.leg, p)));
+    const everyone = ppl => tripWho(id).every(p => ppl.includes(p));
+    if (theirs.length && sum(theirs, s => daysBetween(s.arrive, s.leave)) === x.nights) {
+      await saveMany('stays', theirs.map(s => { const ppl = uniq(s.people.concat(x.who)), c = Object.assign({}, s, { people: everyone(ppl) ? [] : ppl }); delete c.created_at; return c; }));
+    } else {
+      // one night between two flights is a layover
+      const lay = x.nights === 1 && isFlight(l) && isFlight(x.leg);
+      await save('stays', { id: newId(), trip_id: id, place: x.from, arrive: x.date, leave: end, people: everyone(x.who) ? [] : x.who.slice(), confidence: l.date_confidence || 'Exact', in_transit: lay });
+    }
+    toast(`Added ${x.nights} night${x.nights === 1 ? '' : 's'} in ${town1(x.from)}`); refresh();
+  });
+}
+// Before one trip plays: if the map is going to jump, say where, so it can be fixed while everyone's still talking
+function playTrip(id) {
+  const jumps = checkTrip(id).filter(x => ['return', 'break', 'night'].includes(x.kind));
+  const go = () => { closeAll(); flyover(id); };
+  if (!jumps.length) return go();
+  openSheet('Before you play', () => {
+    const left = checkTrip(id).filter(x => ['return', 'break', 'night'].includes(x.kind));
+    return `<button class="btn gold" style="width:100%;margin-bottom:12px" data-click="playNow" data-arg="${esc(id)}">▶ Play ${left.length ? 'anyway' : 'it'}</button>
+      ${left.length ? `<p class="small muted">The map will jump ${left.length === 1 ? 'once' : `${left.length} times`} on this trip.</p><div class="card list">${checkRows(id, left)}</div>` : '<p class="small muted">All fixed. The route connects from start to finish.</p>'}`;
+  });
 }
 function routeHtml(id) {
   const { stops, undated, last } = tripStops(id), nights = s => s ? daysBetween(s.arrive, s.leave) : 0;
@@ -2812,7 +2869,7 @@ function pickShow() {
 let showAll = () => {}, clearShow = () => {};
 function playShow() {
   const list = playable(X().sideTrips.filter(t => showOpts.picked.has(t.id))); if (!list.length) return;
-  closeAll(); if (list.length === 1) return flyover(list[0].t.id);
+  if (list.length === 1) return playTrip(list[0].t.id); closeAll();
   playLife(list, 0, true);
 }
 // Where someone slept on a date: the stay that covers it, else the home they had then, else nothing
@@ -3437,6 +3494,7 @@ function missingInfo() {
   g.push({ title: 'Trips with estimated or missing dates', items: P.trips.filter(t => (t.date_confidence && t.date_confidence !== 'Exact') || !isDate(t.start_date)).map(t => ({ label: t.name, sub: t.date_confidence || 'No dates', click: 'trip', arg: t.id })) });
   g.push({ title: 'Flights and drives with no trip', items: P.legs.filter(l => !l.trip_id).map(l => ({ label: legName(l), sub: l.date || '', click: 'editLeg', arg: l.id })) });
   g.push({ title: 'Flights and drives with no miles', items: P.legs.filter(l => !num(l.miles)).map(l => ({ label: legName(l), sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
+  g.push({ title: "Trips that don't quite connect", items: X().sideTrips.map(t => ({ t, n: checkTrip(t.id).length })).filter(x => x.n).map(x => ({ label: x.t.name, sub: `${x.n} thing${x.n === 1 ? '' : 's'} to check`, click: 'trip', arg: x.t.id })) });
   g.push({ title: 'Flights and drives with no date', items: P.legs.filter(l => !isDate(l.date)).map(l => ({ label: legName(l), sub: (X().trip[l.trip_id] || {}).name || '', click: 'editLeg', arg: l.id })) });
   g.push({ title: 'Stays with estimated dates', items: P.stays.filter(s => s.confidence && s.confidence !== 'Exact').map(s => ({ label: s.place, sub: `${niceDate(s.arrive)} · ${(X().trip[s.trip_id] || {}).name || ''}`, click: 'editStay', arg: s.id })) });
   g.push({ title: 'Spots still on their town\'s pin', items: spotsToPlace().map(p => ({ label: p.place, sub: 'in ' + p.parent, click: 'editPlace', arg: p.place })) });
@@ -3668,7 +3726,7 @@ const ACTIONS = {
   mapTrip: a => { closeAll(); mapOpts.photos = false; mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
   replayMenu: () => { if (sheetStack.length) closeAll(); replayMenu(); }, pickShow: () => pickShow(), showAll: () => showAll(), clearShow: () => clearShow(), playShow: () => playShow(),
   onDate: () => { closeAll(); startOnDate(); }, familyReplay: () => { closeAll(); startGroupReplay(familyPicked.size ? [...familyPicked] : X().family.map(p => p.id)); },
-  replay: () => { closeAll(); startReplay(); }, lifeReplay: () => { closeAll(); lifeReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, familyPaths: () => { closeAll(); startFamilyPaths(); }, flyover: a => { closeAll(); flyover(a); }, wrapped: a => wrapped(a || S.today.slice(0, 4)),
+  replay: () => { closeAll(); startReplay(); }, lifeReplay: () => { closeAll(); lifeReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, familyPaths: () => { closeAll(); startFamilyPaths(); }, flyover: a => playTrip(a), playNow: a => { closeAll(); flyover(a); }, fixCheck: a => fixCheck(a), wrapped: a => wrapped(a || S.today.slice(0, 4)),
   deleteTrip: a => { if ((X().legsByTrip.get(a) || []).length || (X().staysByTrip.get(a) || []).length) return toast('Delete or move its flights, drives and stays first.', true); confirmDel('trips', a, 'this trip').then(() => closeAll()); },
   mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
   wantSummit: a => summitForm({ prefill: { peak: a, status: 'Want to climb', date: null } }),

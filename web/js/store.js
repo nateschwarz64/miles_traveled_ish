@@ -362,7 +362,9 @@ export function person(pid) {
     nights.push({ d, place, home, away: !!s && s.place !== home, transit, trip: s ? s.trip_id || '' : '', country: transit ? '' : X.countryOf(place) });
   }
   const homeNow = homes.length ? homes[homes.length - 1].place : '';
-  const homeCountry = X.countryOf(homeNow) || (nights.length ? mode(nights.map(n => n.country)) : 'United States');
+  // with no home saved, home is where their first trip left from (not wherever they spent the most nights away)
+  const firstOut = legs.filter(l => isDate(l.date)).sort((a, b) => a.date < b.date ? -1 : 1)[0];
+  const homeCountry = X.countryOf(homeNow) || (firstOut && X.countryOf(firstOut.from_place)) || (nights.length ? mode(nights.map(n => n.country)) : 'United States');
   const tripIds = uniq(legs.map(l => l.trip_id).concat(stays.map(s => s.trip_id), (D.summits || []).filter(s => has(s, pid)).map(s => s.trip_id)).filter(Boolean));
   const trips = tripIds.map(id => X.trip[id]).filter(Boolean);
   const flights = legs.filter(isFlight);
