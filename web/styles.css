@@ -223,6 +223,16 @@ body.map-fs { overflow: hidden; }
 .replay .fam-chip { background: transparent; color: var(--board-text); border: 2px solid var(--c); padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; }
 .replay .fam-chip.on { background: var(--c); color: #fff; }
 .replay .fam-chip.quick { border-style: dashed; }
+.replaying .fab { display: none; }
+.show-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .show-filters select { width: auto; flex: 1 1 140px; }
+.show-row { display: flex; gap: 10px; align-items: center; cursor: pointer; margin: 0; } .show-row .t { color: var(--text); font-size: 15px; } .show-row input { width: 20px; height: 20px; flex: none; }
+.show-go { position: sticky; bottom: 0; display: flex; gap: 8px; padding: 10px 0 4px; background: linear-gradient(transparent, var(--bg) 30%); } .show-go .btn.gold { flex: 1; } .show-go .btn:disabled { opacity: .55; cursor: default; }
+/* "Pick a date": who was where, that day's photos, and buttons to step through days and years */
+.replay .od-list { max-height: 30vh; overflow-y: auto; font: 14px/1.5 system-ui, sans-serif; color: #fff; } .replay .od-list b { font-size: inherit; color: var(--board-text); } .replay .od-list a { color: #cfe0ff; }
+.replay .od-pics { display: flex; gap: 8px; overflow-x: auto; } .replay .od-pics img { height: 88px; border-radius: 6px; border: 3px solid #fffef9; }
+.replay .od-move { flex-wrap: wrap; gap: 6px; } .replay.on-date input[type=date] { width: auto; color: var(--text); }
+@media (min-width: 900px) { .replay.on-date { right: auto; width: min(560px, calc(100% - 20px)); } }
+@media (min-width: 1200px) { #mapWrap.fullscreen .replay.on-date { width: 720px; } #mapWrap.fullscreen .replay .od-list { font-size: 20px; } #mapWrap.fullscreen .replay .od-list b { font-size: inherit; } #mapWrap.fullscreen .replay .od-pics img { height: 170px; } }
 .grp-mark { background: none; border: 0; }
 .grp-mark { font: 600 12px/1.2 system-ui, sans-serif; }
 .grp-pill { position: relative; display: inline-flex; align-items: center; gap: .2em; transform: translate(-8px, -50%); transition: transform .16s ease-out; padding: .22em .65em .22em .3em; border-radius: 999px; background: rgba(255,255,255,.95);
