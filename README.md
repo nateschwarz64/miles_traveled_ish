@@ -33,6 +33,9 @@ window.TRAVEL_CONFIG = {
 
 The publishable key is safe to put on a public site. The database only answers emails that are listed in the people table.
 
+### Optional: let Claude read stories
+In **＋ → Tell a trip** you can type numbered stops for free. To paste plain sentences instead, deploy `supabase/functions/read-story` as an Edge Function (keep "Verify JWT" on) and save a Claude API key as the secret `ANTHROPIC_API_KEY`. The key stays in Supabase and never reaches the browser.
+
 ### 3. Put it online
 The app is hosted on **GitHub Pages** at https://nateschwarz64.github.io/miles_traveled_ish/. The workflow in `.github/workflows/pages.yml` publishes the `web` folder every time `main` changes, with no build step. To set it up once: in the repo go to **Settings → Pages** and set **Source** to **GitHub Actions**.
 

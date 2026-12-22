@@ -27,6 +27,12 @@ function supabaseAdapter(cfg) {
   };
   return {
     kind: 'supabase',
+    // a Supabase function (supabase/functions/): its answer, or its own words for what went wrong
+    async ask(name, body) {
+      const { data, error } = await sb.functions.invoke(name, { body }); if (!error) return data;
+      const said = error.context && error.context.json ? await error.context.json().catch(() => null) : null;
+      throw new Error((said && said.error) || (error.context && error.context.status === 404 ? "The Claude helper isn't turned on in Supabase yet." : "Couldn't reach the Claude helper. Check your connection."));
+    },
     async email() { const { data } = await sb.auth.getSession(); return data.session ? data.session.user.email : null; },
     async signIn(email) { check(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } })); },
     async signInPassword(email, password) { check(await sb.auth.signInWithPassword({ email, password })); },
