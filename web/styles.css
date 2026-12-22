@@ -224,6 +224,7 @@ body.map-fs { overflow: hidden; }
 .replay .fam-chip.on { background: var(--c); color: #fff; }
 .replay .fam-chip.quick { border-style: dashed; }
 .replaying .fab { display: none; }
+.check-card { border-color: var(--warn); margin-bottom: 10px; } .check-card .item .btn { flex: none; }
 .show-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .show-filters select { width: auto; flex: 1 1 140px; }
 .show-row { display: flex; gap: 10px; align-items: center; cursor: pointer; margin: 0; } .show-row .t { color: var(--text); font-size: 15px; } .show-row input { width: 20px; height: 20px; flex: none; }
 .show-go { position: sticky; bottom: 0; display: flex; gap: 8px; padding: 10px 0 4px; background: linear-gradient(transparent, var(--bg) 30%); } .show-go .btn.gold { flex: 1; } .show-go .btn:disabled { opacity: .55; cursor: default; }
