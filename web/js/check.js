@@ -1,7 +1,7 @@
 // Does a trip hang together? Finds the spots where a replay would jump: a flight or drive that starts somewhere
 // other than where the last one ended, and nights logged in a different place from where the trip had got to.
 // Nothing here changes data. The trip page, and the note before a replay, show what it finds.
-import { S, orderLegs, legEnds, has } from './store.js';
+import { S, orderLegs, legEnds, has, homesLived } from './store.js';
 import { isDate, addDays, hav } from './util.js';
 
 // How far apart two spots can be, in miles, before the map visibly jumps. A town and its airport can be an hour or
@@ -81,6 +81,6 @@ function span(id, p) {
 }
 // nothing needs logging for nights at your own home in the middle of a trip
 function atHome(p, d, place, ll, miles) {
-  const h = S.D.homes.filter(x => x.person_id === p && x.from_date <= d).sort((a, b) => a.from_date < b.from_date ? -1 : 1).pop();
+  const h = homesLived(p).filter(x => x.from_date <= d).pop();
   return h ? close(place, ll, h.place, S.X.ll[h.place], Math.max(miles, NEAR_HOME)) : false;
 }

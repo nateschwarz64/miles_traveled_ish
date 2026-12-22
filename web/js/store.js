@@ -174,7 +174,7 @@ export const signedUrl = p => signed[p];
 
 // ------------------------------------------------------------------ derived indexes
 export function derive() {
-  const D = S.D, X = {};
+  const D = S.D, X = { memo: {} };
   X.place = {}; D.places.forEach(p => X.place[p.place] = p);
   X.ll = {}; D.places.forEach(p => { const v = parseLL(p.latlong); if (v) X.ll[p.place] = v; });
   X.airport = {}; D.airports.forEach(a => X.airport[String(a.code).toUpperCase()] = a);
@@ -218,7 +218,7 @@ export function derive() {
 // and the family with you in it comes first. Anyone in no family group goes at the end.
 function familyClusters(D, fam, me) {
   const isFam = new Set(D.people.filter(p => p.kind === 'family').map(p => p.id)), shown = new Set(fam.map(p => p.id));
-  const groups = D.people.filter(g => g.kind === 'group' && (g.members || []).filter(m => isFam.has(m)).length >= 2)
+  const groups = D.people.filter(g => g.kind === 'group' && startedBy(g, S.today) && (g.members || []).filter(m => isFam.has(m)).length >= 2)
     .map(g => ({ g, fam: (g.members || []).filter(m => isFam.has(m)) }))
     .sort((a, b) => a.fam.length - b.fam.length || a.g.name.localeCompare(b.g.name));
   const home = {};
@@ -337,13 +337,66 @@ export function plainData() {
   return out;
 }
 
+// ------------------------------------------------------------------ families through time
+// A family group can have a start date (the wedding): before it, the group doesn't exist, so everyone still shows up
+// with the family they grew up in. Kids join on their birthday.
+const memo = (k, f) => S.X.memo[k] !== undefined ? S.X.memo[k] : (S.X.memo[k] = f());
+const kindOf = id => (S.X.person[id] || {}).kind;
+export const startedBy = (g, d) => !isDate(d) || !isDate(g.started) || g.started <= d;
+export const familyGroups = () => memo('familyGroups', () => S.D.people.filter(g => g.kind === 'group').map(g => ({ g, m: (g.members || []).filter(x => S.X.person[x]) }))
+  .filter(x => x.m.filter(m => kindOf(m) === 'family').length >= 2).sort((a, b) => a.m.length - b.m.length || a.g.name.localeCompare(b.g.name)));
+// the first date anything of theirs was logged
+const firstSeen = pid => memo('seen:' + pid, () => S.D.legs.filter(l => has(l, pid)).map(l => l.date).concat(S.D.stays.filter(s => has(s, pid)).map(s => s.arrive), S.D.homes.filter(h => h.person_id === pid).map(h => h.from_date)).filter(isDate).sort()[0] || '');
+const household = pid => memo('house:' + pid, () => (familyGroups().find(x => isDate(x.g.started) && x.m.includes(pid)) || {}).g || null);
+// When someone starts showing up: their birthday, else (nothing logged for them before their family began) the day it began,
+// else the first thing logged once their homes are filled in. Otherwise nobody knows, so they're always there.
+const hereFrom = pid => memo('here:' + pid, () => {
+  const p = S.X.person[pid] || {}; if (isDate(p.birthday)) return p.birthday;
+  const h = household(pid), seen = firstSeen(pid); if (h && !(seen && seen < h.started)) return h.started;
+  return S.D.homes.some(x => x.person_id === pid) ? seen : '';
+});
+export const hereBy = (pid, d) => !isDate(d) || !hereFrom(pid) || hereFrom(pid) <= d;
+export const membersAt = (gid, d) => { const g = S.X.person[gid] || {}; return startedBy(g, d) ? (g.members || []).filter(m => S.X.person[m] && hereBy(m, d)) : []; };
+// the family someone belonged to on a day: the smallest one that existed then
+export const familyOn = (pid, d) => (familyGroups().find(x => startedBy(x.g, d) && x.m.includes(pid) && membersAt(x.g.id, d).length >= 2) || {}).g || null;
+// Where someone lived, oldest first. Nothing before they were born. With no homes saved, they lived with their family
+// from its start (or from their birthday), as long as we know they were around by then.
+export const homesLived = pid => memo('homes:' + pid, () => {
+  const saved = id => S.D.homes.filter(h => h.person_id === id && isDate(h.from_date)).sort((a, b) => a.from_date < b.from_date ? -1 : 1);
+  const from = (hs, d) => { if (!isDate(d)) return hs; const i = hs.filter(h => h.from_date <= d).length; return (i ? [{ ...hs[i - 1], from_date: d }] : []).concat(hs.slice(i)); };
+  const born = (S.X.person[pid] || {}).birthday, own = saved(pid); if (own.length) return from(own, born);
+  const h = household(pid), seen = firstSeen(pid); if (!h || !(isDate(born) || (seen && seen < h.started))) return [];
+  const w = (h.members || []).find(m => m !== pid && saved(m).length); if (!w) return [];
+  return from(saved(w), isDate(born) && born > h.started ? born : h.started).map(x => ({ place: x.place, from_date: x.from_date, person_id: pid, with: w }));
+});
+// Who → the groups that are all there on that day (biggest first) plus whoever is left over. When a family's grown kids
+// brought their own whole families, those count as groups too; when all of them did, it's the whole family.
+export function whoGroups(who, d) {
+  const left = new Set(who), all = new Set(who), groups = []; let whole = '';
+  S.D.people.filter(p => p.kind === 'group').map(p => ({ p, m: membersAt(p.id, d) })).filter(x => x.m.length >= 2).sort((a, b) => b.m.length - a.m.length)
+    .forEach(x => { if (x.m.every(m => left.has(m))) { groups.push({ p: x.p, m: x.m }); x.m.forEach(m => left.delete(m)); } });
+  groups.slice().forEach(x => {
+    const theirs = familyGroups().filter(f => f.g !== x.p && startedBy(f.g, d) && isDate(f.g.started)).map(f => ({ p: f.g, m: membersAt(f.g.id, d) })).filter(f => f.m.length >= 2 && f.m.some(m => x.m.includes(m)));
+    const came = theirs.filter(f => f.m.every(m => all.has(m)) && f.m.some(m => left.has(m)));
+    if (came.length && came.length === theirs.length) whole = x.p.id; else came.forEach(f => groups.push(f));
+    came.forEach(f => f.m.forEach(m => left.delete(m)));
+  });
+  return { groups: groups.map(x => x.p), rest: who.filter(id => left.has(id)), whole };
+}
+// weddings and births between two dates, for the people being shown: { d, kind: 'began' | 'born', id }
+export function familyMoments(ids, after, upTo) {
+  const within = d => isDate(d) && d > after && d <= upTo;
+  return S.D.people.flatMap(p => p.kind === 'group' ? (within(p.started) && (p.members || []).filter(m => ids.includes(m)).length >= 2 ? [{ d: p.started, kind: 'began', id: p.id }] : [])
+    : within(p.birthday) && ids.includes(p.id) ? [{ d: p.birthday, kind: 'born', id: p.id }] : []).sort((a, b) => a.d < b.d ? -1 : 1);
+}
+
 // Everything about one person's travel, cached until the data changes.
 export function person(pid) {
   if (S.cache[pid]) return S.cache[pid];
   const D = S.D, X = S.X, today = S.today;
   const legs = D.legs.filter(l => has(l, pid));
   const stays = D.stays.filter(s => has(s, pid));
-  const homes = D.homes.filter(h => h.person_id === pid).sort((a, b) => a.from_date < b.from_date ? -1 : 1);
+  const homes = homesLived(pid);
   const starts = stays.map(s => s.arrive).concat(legs.map(l => l.date)).concat(homes.map(h => h.from_date)).filter(isDate).sort();
   let start = starts[0] || today;
   if (homes.length && stays.length) start = [stays.map(s => s.arrive).sort()[0], legs.map(l => l.date).filter(isDate).sort()[0]].filter(Boolean).sort()[0] || start;
