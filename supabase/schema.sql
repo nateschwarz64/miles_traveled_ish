@@ -248,6 +248,43 @@ alter table routes enable row level security;
 drop policy if exists family_all on routes;
 create policy family_all on routes for all to authenticated using (is_member()) with check (is_member());
 
+-- Only admins can change a sign-in email, an admin mark or a side of the family, or delete a person (update 63).
+create or replace function is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from people where admin and lower(email) = lower(auth.jwt() ->> 'email'));
+$$;
+
+create or replace function guard_people() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  -- only people signed in through the app are checked
+  if current_user not in ('authenticated', 'anon') or is_admin() then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+  if tg_op = 'DELETE' then
+    raise exception 'Only an admin can delete a person.' using errcode = '42501';
+  end if;
+  if tg_op = 'INSERT' then
+    -- the app saves with "add or update"; when the person already exists, the update check below decides
+    if exists (select 1 from people where id = new.id) then return new; end if;
+    if coalesce(new.admin, false) or nullif(new.email, '') is not null or new.side = 'both' then
+      raise exception 'Only an admin can invite someone or let them see both sides.' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+  if new.id is distinct from old.id
+     or coalesce(new.admin, false) is distinct from coalesce(old.admin, false)
+     or nullif(new.email, '') is distinct from nullif(old.email, '')
+     or new.side is distinct from old.side then
+    raise exception 'Only an admin can change a sign-in email, an admin or a side of the family.' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists guard_people on people;
+create trigger guard_people before insert or update or delete on people
+  for each row execute function guard_people();
+
 -- Private bucket for photos and faces.
 insert into storage.buckets (id, name, public) values ('photos', 'photos', false) on conflict (id) do nothing;
 drop policy if exists family_photos on storage.objects;
