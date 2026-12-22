@@ -2819,11 +2819,13 @@ function mapInit() {
     new FIT().addTo(map);
     mapBase.street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap contributors' });
     map.on('moveend', () => { if (mapOpts.photos) drawPhotoPins(); });
+    map.on('zoomend moveend resize', () => { if (replayState && replayState.pills) spreadPills(); });
   }
   setMapBase(mapOpts.photos && mapOpts.photoSat ? 'sat' : 'street');
 }
 function toggleMapFullscreen(force) {
   const wrap = $('#mapWrap'), on = force !== undefined ? force : !wrap.classList.contains('fullscreen');
+  if (!on) fsByReplay = false;
   wrap.classList.toggle('fullscreen', on);
   document.body.classList.toggle('map-fs', on);
   const btn = wrap.querySelector('.map-fs-btn:not(.map-fit-btn)'); if (btn) { btn.textContent = on ? '✕' : '⛶'; btn.title = on ? 'Exit full screen' : 'Full screen'; }
@@ -2834,6 +2836,20 @@ function toggleMapFullscreen(force) {
   // once the map has its new size, fit everything to it again
   setTimeout(() => { if (map) { map.invalidateSize(); refitMap(); } }, 200);
 }
+// On a computer or TV a replay takes the whole screen, and gives it back when it stops (unless you were already in
+// full screen). The map's filters hide while it plays and come back when you move the mouse.
+let fsByReplay = false, uiTimer = null;
+function replayScreen() {
+  document.body.classList.add('replaying');
+  if (window.innerWidth < 900 || $('#mapWrap').classList.contains('fullscreen')) return;
+  toggleMapFullscreen(true); fsByReplay = true;
+  if (map) map.invalidateSize();
+}
+$('#mapWrap').addEventListener('mousemove', () => {
+  if (!document.body.classList.contains('replaying')) return;
+  document.body.classList.add('show-ui'); clearTimeout(uiTimer);
+  uiTimer = setTimeout(() => document.body.classList.remove('show-ui'), 2500);
+});
 // leaving browser full screen (Esc or the system gesture) also leaves ours
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && $('#mapWrap') && $('#mapWrap').classList.contains('fullscreen')) toggleMapFullscreen(false); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#mapWrap') && $('#mapWrap').classList.contains('fullscreen')) toggleMapFullscreen(false); });
@@ -3003,8 +3019,9 @@ function startReplay() {
   const P = F(), inY = d => mapOpts.year === 'All' || String(d || '').slice(0, 4) === mapOpts.year;
   const legs = orderLegs(P.legs.filter(l => isDate(l.date) && inY(l.date) && (!mapOpts.trip || l.trip_id === mapOpts.trip))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
   if (!legs.length) return toast('Nothing to replay yet.', true);
+  replayScreen();
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
-  const g = L.featureGroup().addTo(map), plane = worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'plane-icon', html: legEmoji(legs[0].l), iconSize: [20, 20] }) }), legs[0].e[0]).addTo(g);
+  const g = L.featureGroup().addTo(map), plane = worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'plane-icon', html: `<span>${legEmoji(legs[0].l)}</span>`, iconSize: [20, 20] }) }), legs[0].e[0]).addTo(g);
   const bar = $('#replayBar'); bar.classList.remove('hidden');
   bar.innerHTML = `<div class="grow"><b id="rpDate">—</b><div class="s" id="rpSub"></div></div><div style="text-align:right"><b id="rpMiles">0</b><div class="s">miles</div></div><button id="rpSpeed">1×</button><button id="rpStop">■</button>`;
   fitWorld(legs.flatMap(x => x.e), {}, legs.flatMap(x => isFlight(x.l) ? arc(x.e[0], x.e[1], 16) : x.e));
@@ -3017,7 +3034,7 @@ function startReplay() {
     if (i >= legs.length) { $('#rpSub').textContent = `Done! ${legs.length} legs, ${st.countries.size} countries.`; return; }
     const { l, e: [a, b] } = legs[i++], pts = unwrapLine(isFlight(l) ? arc(a, b, 40) : groundPoints(l, a, b)), walk = along(pts);
     const line = worldLine([pts[0]], { color: isFlight(l) ? '#2a78d6' : '#eb6834', weight: 2, opacity: .85 }).addTo(g);
-    const icon = legEmoji(l); if (icon !== st.icon) { st.icon = icon; plane.setIcon(L.divIcon({ className: 'plane-icon', html: icon, iconSize: [20, 20] })); }
+    const icon = legEmoji(l); if (icon !== st.icon) { st.icon = icon; plane.setIcon(L.divIcon({ className: 'plane-icon', html: `<span>${icon}</span>`, iconSize: [20, 20] })); }
     groundCountries(l).forEach(c => st.countries.add(c));
     $('#rpDate').textContent = niceDate(l.date);
     $('#rpSub').textContent = `${legName(l)} · ${(X().trip[l.trip_id] || {}).name || ''} · ${st.countries.size} countries`;
@@ -3042,6 +3059,7 @@ function startWhereWasI() {
   stopReplay();
   const P = F(), nights = P.nights.filter(n => X().ll[n.place]);
   if (!nights.length) return toast('No nights logged yet.', true);
+  replayScreen();
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
   // running totals as of each night
   const legs = P.legs.filter(l => isDate(l.date)).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
@@ -3184,6 +3202,38 @@ function startFamilyPaths() {
 // Replay several people at once: one timeline across all their trips, a colored dot for each person.
 // People who are in the same place, or on the same flight or drive, share one marker. Long quiet
 // stretches between trips are skipped with a short "3 years later" pause.
+const HOUSE_COLORS = ['#2a78d6', '#c8402f', '#2f8f4e', '#8a4fc0', '#d07a00', '#0f8b8d', '#b83b7d', '#6b5b3e'];
+// Keep the names in a group replay from covering each other: a label that would land on another one moves up or
+// down, with a line back to where the person really is. People standing still get their spot first, so only the
+// moving labels step aside, and a moving label keeps the side it picked until something is in its way.
+function spreadPills() {
+  const box = map && map.getContainer(); if (!box) return;
+  const W = box.clientWidth, H = box.clientHeight, pane = L.DomUtil.getPosition(map.getPane('mapPane')) || { x: 0, y: 0 }, taken = [];
+  const bar = $('#replayBar'), o = box.getBoundingClientRect();
+  if (bar && !bar.classList.contains('hidden')) { const r = bar.getBoundingClientRect(); taken.push({ l: r.left - o.left, t: r.top - o.top, r: r.right - o.left, b: r.bottom - o.top }); }
+  const pills = [];
+  box.querySelectorAll('.grp-mark').forEach(el => {
+    const p = L.DomUtil.getPosition(el), pill = el.querySelector('.grp-pill'); if (!p || !pill) return;
+    const x = p.x + pane.x, y = p.y + pane.y; if (x < -10 || x > W + 10 || y < -10 || y > H + 10) return;
+    if (pill._forW !== W) { pill._forW = W; pill._w = pill.offsetWidth; pill._h = pill.offsetHeight; } // measured once per label
+    pills.push({ el, pill, x, y, w: pill._w, h: pill._h, moving: el.classList.contains('moving') });
+  });
+  pills.sort((a, b) => a.moving - b.moving || a.y - b.y || a.x - b.x);
+  pills.forEach(q => {
+    const flip = q.x + q.w > W - 4, l = flip ? q.x - q.w + 8 : q.x - 8, step = q.h + 5, was = q.pill._dy || 0;
+    const free = dy => { const t = q.y + dy - q.h / 2, b = t + q.h; return t >= 4 && b <= H - 4 && !taken.some(k => l < k.r + 5 && l + q.w > k.l - 5 && t < k.b + 3 && b > k.t - 3); };
+    let dy = q.moving && free(was) ? was : 0;
+    if (!free(dy)) { for (let n = 1; n < 16; n++) { if (free(-n * step)) { dy = -n * step; break; } if (free(n * step)) { dy = n * step; break; } } }
+    taken.push({ l, t: q.y + dy - q.h / 2, r: l + q.w, b: q.y + dy + q.h / 2 });
+    q.el.style.zIndex = 5000 - Math.round(Math.abs(dy)); // a line back never crosses over a nearer label
+    if (q.pill._dy === dy && q.pill._flip === flip) return;
+    // a label that just appeared goes straight to its spot; one that's already there slides
+    q.pill.style.transition = q.pill._dy === undefined ? 'none' : '';
+    q.pill._dy = dy; q.pill._flip = flip;
+    q.pill.style.transform = `translate(${flip ? 'calc(-100% + 8px)' : '-8px'}, calc(-50% + ${dy}px))`;
+    const stem = q.el.querySelector('.grp-stem'); stem.style.top = Math.min(0, dy) + 'px'; stem.style.height = Math.abs(dy) + 'px'; stem.className = 'grp-stem' + (dy < 0 ? ' up' : dy > 0 ? ' down' : '');
+  });
+}
 function startGroupReplay(ids) {
   leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(() => startGroupReplay(ids), 300); return; }
@@ -3195,6 +3245,7 @@ function startGroupReplay(ids) {
   const order = new Map(orderLegs(legs.map(x => x.l)).map((l, i) => [l.id, i]));
   legs.sort((a, b) => order.get(a.l.id) - order.get(b.l.id));
   if (!legs.length) return toast('None of these people have dated flights or drives yet.', true);
+  replayScreen();
   // a step is one day: everyone who traveled that day moves at once, in leg order for anyone with several legs
   const steps = []; legs.forEach(x => { const last = steps[steps.length - 1]; if (last && last.d === x.l.date && !last.legs.some(y => y.who.some(p => x.who.includes(p)))) last.legs.push(x); else steps.push({ d: x.l.date, legs: [x] }); });
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
@@ -3202,15 +3253,20 @@ function startGroupReplay(ids) {
   fitWorld(legs.flatMap(x => x.e), {}, legs.flatMap(x => isFlight(x.l) ? arc(x.e[0], x.e[1], 16) : x.e));
   const where = {}, col = id => personColor(P0(id)), first = id => esc(String(P0(id).name || '').split(' ')[0]);
   // name a bunch of people: a whole group shows as its name ("👥 Family + Jim"), otherwise first names
-  const label = (who, d) => { const { groups, rest } = whoGroups(who, d); if (!groups.length) return who.length > 3 ? who.length + ' people' : who.map(first).join(' + ');
-    return groups.map(p => '👥 ' + esc(p.name)).concat(rest.length > 2 ? [rest.length + ' more'] : rest.map(first)).join(' + '); };
-  const dotIcon = (who, emoji, d) => L.divIcon({ className: 'grp-mark', iconSize: null, html: `<span class="grp-pill${whoGroups(who, d).groups.length ? ' whole' : ''}">${emoji ? `<i>${emoji}</i>` : ''}${who.map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${label(who, d)}</em></span>` });
+  // (the number at the end of a group's name goes: "Larson Family 5" reads as "Larson Family")
+  const label = (who, d) => { const { groups, rest } = whoGroups(who, d); if (!groups.length) return who.length > 3 ? `${who.slice(0, 2).map(first).join(' + ')} + ${who.length - 2} more` : who.map(first).join(' + ');
+    return groups.map(p => '👥 ' + esc(String(p.name).replace(/\s*\d+$/, ''))).concat(rest.length > 2 ? [rest.length + ' more'] : rest.map(first)).join(' + '); };
+  // each household has its own color around the label; a mix of households stays neutral
+  const house = {}; X().familyClusters.forEach((c, k) => { if (c.id) c.people.forEach(p => house[p.id] = HOUSE_COLORS[k % HOUSE_COLORS.length]); });
+  const ring = who => house[who[0]] && who.every(id => house[id] === house[who[0]]) ? house[who[0]] : '';
+  const dotIcon = (who, emoji, d) => L.divIcon({ className: 'grp-mark' + (emoji ? ' moving' : ''), iconSize: null, html: `<i class="grp-stem"></i><span class="grp-pill${whoGroups(who, d).groups.length ? ' whole' : ''}"${ring(who) ? ` style="--ring:${ring(who)}"` : ''}>${emoji ? `<i>${emoji}</i>` : ''}${who.map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${label(who, d)}</em></span>` });
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
   bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="gpDate">—</b><div class="s" id="gpSub"></div></div><div class="wwi-stat"><b id="gpMiles">0</b><div class="s">miles</div></div>
     <button id="gpSpeed">1×</button><button id="gpBack" title="Back to family paths">↩</button><button class="fam-fold" title="Show or hide the people">${famFolded ? '▴' : '▾'}</button><button id="gpStop">■</button></div>
     <div class="fam-chips">${ids.map(id => `<span class="fam-chip on" style="--c:${col(id)}">${esc(P0(id).name)}</span>`).join('')}</div>`;
-  const st = replayState = { stop: false, speed: 1, miles: 0 };
-  $('#gpSpeed').onclick = () => { st.speed = st.speed === 1 ? 4 : st.speed === 4 ? 16 : 1; $('#gpSpeed').textContent = st.speed + '×'; };
+  const st = replayState = { stop: false, speed: 1, miles: 0, pills: true };
+  const SPEEDS = [1, 4, 16, .5];
+  $('#gpSpeed').onclick = () => { st.speed = SPEEDS[(SPEEDS.indexOf(st.speed) + 1) % SPEEDS.length]; $('#gpSpeed').textContent = (st.speed === .5 ? '½' : st.speed) + '×'; };
   $('#gpStop').onclick = () => { stopReplay(); drawMap(); };
   $('#gpBack').onclick = () => startFamilyPaths();
   famFoldWire(bar);
@@ -3229,6 +3285,7 @@ function startGroupReplay(ids) {
       if (old) { old.marker.setIcon(dotIcon(a.who, null, d)); old.marker.setTooltipContent(a.who.map(id => esc(P0(id).name)).join(', ')); old.sig = sig; return; }
       still.set(k, { sig, marker: worldPin(c => L.marker(c, { icon: dotIcon(a.who, null, d), zIndexOffset: 200 }).bindTooltip(a.who.map(id => esc(P0(id).name)).join(', ')), a.ll).addTo(marks) });
     });
+    spreadPills();
   };
   let i = 0, lastD = null;
   const nextStep = () => {
@@ -3247,6 +3304,7 @@ function startGroupReplay(ids) {
         if (st.stop) return;
         const k = Math.min(1, (t - t0) / dur);
         anims.forEach(a => { const at = a.walk(k); a.line.setPts(a.walk.upTo(k)); a.m.setLatLng(at); });
+        spreadPills();
         st.miles = m0 + add * k; $('#gpMiles').textContent = fmt(st.miles);
         if (k < 1) return requestAnimationFrame(tick);
         // hand the travelers straight back to a still marker where they landed, so their label never disappears
@@ -3264,7 +3322,7 @@ function startGroupReplay(ids) {
   nextStep();
   mapLayers.replay = g;
 }
-function stopReplay() { if (replayState) { replayState.stop = true; replayState = null; } const b = $('#replayBar'); if (b) { b.classList.add('hidden'); b.classList.remove('wwi', 'folded'); } }
+function stopReplay() { document.body.classList.remove('replaying', 'show-ui'); if (fsByReplay) toggleMapFullscreen(false); if (replayState) { replayState.stop = true; replayState = null; } const b = $('#replayBar'); if (b) { b.classList.add('hidden'); b.classList.remove('wwi', 'folded'); } }
 
 // ------------------------------------------------------------------ MORE (planning and tools)
 function missingInfo() {
