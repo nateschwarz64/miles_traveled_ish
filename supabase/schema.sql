@@ -53,8 +53,8 @@ create table if not exists trips (
   place text references places(place) on update cascade,
   start_date date, end_date date,
   date_confidence text default 'Exact',
-  trip_type text, status text default 'Done',
-  organization text, notes text, map_group text,
+  trip_type text,
+  organization text, notes text,
   other_cost numeric, photo text,
   people text[] default '{}',                   -- who went (rows below only list people when they differ)
   groups text[] default '{}',                   -- group labels, like WR Team
@@ -67,14 +67,14 @@ create table if not exists legs (
   trip_id text references trips(id) on delete set null,
   mode text not null default 'Flight',
   date date, end_date date,
-  from_text text, from_place text references places(place) on update cascade,
-  to_text text, to_place text references places(place) on update cascade,
+  from_place text references places(place) on update cascade,
+  to_place text references places(place) on update cascade,
   from_airport text, to_airport text,
   miles numeric,
   miles_source text,                            -- typed (yours), estimate (straight line), road (from the road route)
   seq int,                                      -- order among legs on the same day (set with the arrows)
   people text[] default '{}',                   -- people.id of everyone on this leg
-  date_confidence text, notes text, photo text, name text, map_group text,
+  date_confidence text, notes text, photo text, name text,
   class text, cost numeric, flight_no text,
   door_hours numeric,                           -- on a travel day's first leg: door-to-door hours someone remembers
   created_at timestamptz default now()
@@ -145,12 +145,6 @@ create table if not exists clips (
   created_at timestamptz default now()
 );
 
-create table if not exists documents (
-  id text primary key default substr(md5(random()::text), 1, 10),
-  person_id text references people(id) on delete cascade,
-  type text, name text, country text, expires date, notes text
-);
-
 create table if not exists wishes (
   id text primary key default substr(md5(random()::text), 1, 10),
   person_id text references people(id) on delete cascade,
@@ -167,21 +161,6 @@ create table if not exists packing_checks (
   id text primary key default substr(md5(random()::text), 1, 10),
   trip_id text references trips(id) on delete cascade,
   item_id text references packing(id) on delete cascade
-);
-
-create table if not exists layers (
-  id text primary key default substr(md5(random()::text), 1, 10),
-  name text not null,
-  geojson jsonb not null,                        -- Google Earth folders, simplified
-  created_at timestamptz default now()
-);
-
-create table if not exists pins (
-  id text primary key default substr(md5(random()::text), 1, 10),
-  layer_id text references layers(id) on delete cascade,
-  name text, folder text, subfolder text, latlong text, notes text,
-  place text references places(place) on update cascade on delete set null,
-  trip_id text references trips(id) on delete set null
 );
 
 -- Road routes for drives, fetched once from a free router by the app and kept here so they aren't
@@ -284,7 +263,7 @@ end $$;
 -- The (select ...) around each lookup makes the database work it out once per request, not once per row.
 do $$ declare t text; begin
   foreach t in array array['people','homes','countries','places','airports','trips','legs','stays','summits','stories','photos',
-    'documents','wishes','packing','packing_checks','layers','pins','app_settings','routes'] loop
+    'wishes','packing','packing_checks','app_settings','routes'] loop
     execute format('alter table %I enable row level security', t);
     execute format('drop policy if exists family_all on %I', t);
     execute format('drop policy if exists see on %I', t);
@@ -325,7 +304,6 @@ create policy see on homes for select to authenticated using ((select sees_all()
 create policy edit on homes for all to authenticated using (person_id = any((select my_household())::text[])) with check (person_id = any((select my_household())::text[]));
 create policy see on wishes for select to authenticated using ((select sees_all()) or person_id = any((select my_side())::text[]));
 create policy edit on wishes for all to authenticated using (person_id = any((select my_household())::text[])) with check (person_id = any((select my_household())::text[]));
-create policy edit on documents for all to authenticated using (person_id = any((select my_household())::text[])) with check (person_id = any((select my_household())::text[]));
 create policy edit on packing_checks for all to authenticated using (trip_id = any((select my_edit_trips())::text[])) with check (trip_id = any((select my_edit_trips())::text[]));
 
 -- Voice clips go with their trip, like photos do (update 70).

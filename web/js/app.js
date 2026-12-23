@@ -2491,7 +2491,7 @@ function countryDetail(name) {
     <div class="section"><h3>Trips</h3></div>${trips.map(tripCard).join('') || '<div class="small muted">Passed through only</div>'}`);
 }
 // everything that points at a place, so it can be moved to another place before it's deleted
-const PLACE_REFS = [['legs', 'from_place'], ['legs', 'to_place'], ['stays', 'place'], ['trips', 'place'], ['stories', 'place'], ['photos', 'place'], ['homes', 'place'], ['pins', 'place'], ['places', 'parent'], ['airports', 'place']];
+const PLACE_REFS = [['legs', 'from_place'], ['legs', 'to_place'], ['stays', 'place'], ['trips', 'place'], ['stories', 'place'], ['photos', 'place'], ['homes', 'place'], ['places', 'parent'], ['airports', 'place']];
 const placeUses = name => PLACE_REFS.reduce((n, [t, c]) => n + (D()[t] || []).filter(r => r[c] === name).length, 0);
 function placesSheet() {
   openSheet('Your places', () => {
@@ -3754,11 +3754,14 @@ async function exportPhotos() {
   toast(`Saved ${paths.length - missing} photos${missing ? ` (${missing} could not be found)` : ''}.`);
 }
 // parents before children, so every reference already exists when a row lands
-const RESTORE_ORDER = ['countries', 'people', 'places', 'airports', 'trips', 'legs', 'stays', 'summits', 'stories', 'photos', 'documents', 'wishes', 'packing', 'packing_checks', 'homes', 'layers', 'pins', 'clips'];
+const RESTORE_ORDER = ['countries', 'people', 'places', 'airports', 'trips', 'legs', 'stays', 'summits', 'stories', 'photos', 'wishes', 'packing', 'packing_checks', 'homes', 'clips'];
 // a backup made by an older version: bring its rows up to today's columns and words (same as update 16)
 const SURE_OLD = { 'Estimated dates': 'Estimated', 'Estimated length': 'Estimated', 'Estimated date': 'Estimated', 'Fixed year': 'Rough guess', Logged: 'Exact', 'From flights/drives': 'Exact', 'Logged live': 'Exact', Added: 'Exact', 'No date': null, 'No dates': null };
+// columns the database no longer has; a row that still brings one would be refused
+const GONE = { legs: ['same_day', 'from_text', 'to_text', 'map_group'], trips: ['status', 'map_group'] };
 function upgradeRow(t, r) {
-  if (t === 'legs') { delete r.same_day; if (r.date_confidence in SURE_OLD) r.date_confidence = SURE_OLD[r.date_confidence]; }
+  (GONE[t] || []).forEach(k => delete r[k]);
+  if (t === 'legs') { if (r.date_confidence in SURE_OLD) r.date_confidence = SURE_OLD[r.date_confidence]; }
   if (t === 'trips' && r.date_confidence in SURE_OLD) r.date_confidence = SURE_OLD[r.date_confidence];
   if (t === 'stays') { if (r.confidence === 'In transit') { r.in_transit = true; r.confidence = 'Exact'; } else if (r.confidence in SURE_OLD) r.confidence = SURE_OLD[r.confidence]; }
   return r;
@@ -3787,12 +3790,6 @@ async function importLegacy(files) {
     toast(`Imported ${++n}…`);
   }
   toast(`${n} old photos imported${skipped ? `, ${skipped} didn't match a trip or flight` : ''}`); refresh();
-}
-function pinToPlace(id) {
-  const p = D().pins.find(x => x.id === id); if (!p) return;
-  const ll = parseLL(p.latlong), go2 = pre => placeForm({ prefill: pre, after: async name => { await save('pins', Object.assign({}, p, { place: name })); showSheet(); } });
-  if (!ll) return go2({ city: p.name });
-  reverseGeocode(ll[0], ll[1]).then(g => go2({ city: g.city || p.name, state: g.state, country: g.country, latlong: p.latlong })).catch(() => go2({ city: p.name, latlong: p.latlong }));
 }
 
 // ------------------------------------------------------------------ add menu & actions
@@ -4220,7 +4217,7 @@ const ACTIONS = {
   fillGap: a => { const [id, from, to, d] = a.split('|'); nextStop(id, { from, to, date: d || null, nights: 0, title: 'Fill the gap' }); },
   moveLeg: a => submit(() => moveLeg(a)), dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
   newStay: a => stayForm({ trip: a }), editStay: a => stayForm({ id: a }), newStory: a => storyForm({ trip: a }), editStory: a => storyForm({ id: a }),
-  storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), mapPick: (a, el) => mapPick(a, el), editPlace: a => placeForm({ id: a }), pinToPlace: a => pinToPlace(a),
+  storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), mapPick: (a, el) => mapPick(a, el), editPlace: a => placeForm({ id: a }),
   newPerson: () => personForm(), newGroup: () => personForm(null, 'group'), editPerson: a => personForm(a),
   addMember: () => submit(async () => {
     const inp = $('#newMemberName'), name = inp.value.trim(); if (!name) return;

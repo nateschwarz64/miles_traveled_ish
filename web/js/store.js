@@ -2,7 +2,7 @@
 import { household as householdOf, touches, onlyUs } from './access.js';
 import { isDate, addDays, parseLL, groupBy, sum, uniq, hav, num, todayLocal, newId } from './util.js';
 
-export const TABLES = ['people','homes','countries','places','airports','trips','legs','stays','stories','photos','documents','wishes','packing','packing_checks','layers','pins'];
+export const TABLES = ['people','homes','countries','places','airports','trips','legs','stays','stories','photos','wishes','packing','packing_checks'];
 // tables added by later SQL updates: the app still loads before they exist, and says which update to run
 export const OPTIONAL = { summits: 15, app_settings: 16, clips: 70 };
 // the newest SQL update this version of the app needs (each update file records its number in app_settings)
@@ -205,7 +205,6 @@ export function derive() {
   X.staysByTrip = groupBy(D.stays, s => s.trip_id || '');
   X.storiesByTrip = groupBy(D.stories, s => s.trip_id || '');
   X.photosByTrip = groupBy(D.photos, p => p.trip_id || '');
-  X.pinsByTrip = groupBy(D.pins, p => p.trip_id || '');
   X.summitsByTrip = groupBy(D.summits || [], s => s.trip_id || '');
   X.clipsByTrip = groupBy(D.clips || [], c => c.trip_id || '');
   X.countryOf = p => (X.place[p] || {}).country || '';

@@ -16,8 +16,7 @@ It runs on two free services:
 1. Go to [supabase.com](https://supabase.com) and create a free account and a new project. Pick any name, and a region near you.
 2. Open **SQL Editor → New query**. Paste in all of `supabase/schema.sql` and click **Run**.
 3. Start a new query with all of `supabase/seed.sql` and run it. This loads your 74 trips, 364 flights and drives, 138 stays, 125 places and the people you traveled with.
-4. Start a new query with `supabase/seed-google-earth.sql` and run it. This loads your Google Earth folders and 603 pins.
-5. Open **Project Settings → API Keys**. Copy the **Project URL** and the **publishable** key (sb_publishable_…).
+4. Open **Project Settings → API Keys**. Copy the **Project URL** and the **publishable** key (sb_publishable_…).
 
 The seed files hold personal travel data, so they are kept out of this repository. Generate them with `tools/export_seed.py`.
 
