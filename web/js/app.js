@@ -3072,19 +3072,30 @@ function startOnDate(d) {
     const from = spots.length ? lngWindow(spots.map(([, a]) => a.ll)).start - .006 : 0;
     spots.forEach(([, a]) => L.marker([a.ll[0], from + ((a.ll[1] - from) % 360 + 360) % 360], { icon: dotIcon(a.who, null, d) }).addTo(g));
     const pics = D().photos.filter(p => p.date === d && p.path && (!p.trip_id || X().sideTrips.some(t => t.id === p.trip_id))).slice(0, 5);
-    bar.innerHTML = `<div class="wwi-top"><div class="grow"><b>${niceDate(d)}</b></div><input type="date" id="odDate" value="${d}" max="${S.today}" aria-label="Date"><button id="odStop">■</button></div>
-      <div class="od-list">${spots.map(([place, a]) => `<div><b>${label(a.who, d, true)}</b> ${esc(place)}${[...a.trips].map(t => ` · <a href="#" data-click="trip" data-arg="${esc(t)}">${esc(X().trip[t].name)}</a>`).join('')}</div>`).join('') || '<div>Nobody has a home or a stay logged for this date.</div>'}${unknown.length ? `<div class="s">No home or stay saved: ${unknown.map(id => `<a href="#" data-click="person" data-arg="${esc(id)}">${esc(String(P0(id).name).split(' ')[0])}</a>`).join(', ')}</div>` : ''}</div>
+    // the date box is built once and kept: rebuilding it while someone types a year (each digit is a
+    // valid date like 0001-12-25) threw the box away after the first digit
+    const box = $('#odDate');
+    $('#odNice').textContent = niceDate(d);
+    if (document.activeElement !== box || box.value > d) box.value = d;
+    $('#odBody').innerHTML = `<div class="od-list">${spots.map(([place, a]) => `<div><b>${label(a.who, d, true)}</b> ${esc(place)}${[...a.trips].map(t => ` · <a href="#" data-click="trip" data-arg="${esc(t)}">${esc(X().trip[t].name)}</a>`).join('')}</div>`).join('') || '<div>Nobody has a home or a stay logged for this date.</div>'}${unknown.length ? `<div class="s">No home or stay saved: ${unknown.map(id => `<a href="#" data-click="person" data-arg="${esc(id)}">${esc(String(P0(id).name).split(' ')[0])}</a>`).join(', ')}</div>` : ''}</div>
       ${pics.length ? `<div class="od-pics">${pics.map(p => img(p.path)).join('')}</div>` : ''}
       <div class="wwi-bottom od-move"><button data-y="-1">« Year</button><button data-d="-1">‹ Day</button><button data-d="1">Day ›</button><button data-y="1">Year »</button><button data-xmas="1">🎄 Christmas</button></div>`;
-    bar.querySelectorAll('.od-move button').forEach(b => b.onclick = () => show(b.dataset.xmas ? (`${d.slice(0, 4)}-12-25` > S.today ? `${d.slice(0, 4) - 1}-12-25` : `${d.slice(0, 4)}-12-25`) : move(d, Number(b.dataset.y || 0), Number(b.dataset.d || 0))));
-    $('#odDate').onchange = e => { if (isDate(e.target.value)) show(e.target.value); };
-    $('#odStop').onclick = () => { stopReplay(); drawMap(); };
+    $('#odBody').querySelectorAll('.od-move button').forEach(b => b.onclick = () => show(b.dataset.xmas ? (`${d.slice(0, 4)}-12-25` > S.today ? `${d.slice(0, 4) - 1}-12-25` : `${d.slice(0, 4)}-12-25`) : move(d, Number(b.dataset.y || 0), Number(b.dataset.d || 0))));
     hydrateImages(bar);
     // keep everyone clear of the panel: it sits at the left on a wide screen and along the bottom on a phone
     const wide = innerWidth >= 900;
     if (spots.length) fitWorld(spots.map(([, a]) => a.ll), { maxZoom: 9, paddingTopLeft: [wide ? bar.offsetWidth + 30 : 30, 60], paddingBottomRight: [wide ? 260 : 110, wide ? 60 : bar.offsetHeight + 30] });
     spreadPills();
   };
+  bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="odNice"></b></div><input type="date" id="odDate" min="1900-01-01" max="${S.today}" aria-label="Date"><button id="odStop">■</button></div><div id="odBody"></div>`;
+  // while a year is half typed (0001, 0019, 0199) wait; jump once it is a real year, or on Enter or leaving the box
+  const box = $('#odDate'); let wait = null;
+  const pick = now => { clearTimeout(wait); const v = box.value; if (!isDate(v)) return; if (v.slice(0, 4) < '1900') { if (now) box.value = d; return; } if (v === d) return; if (now) show(v); else wait = setTimeout(() => show(v), 500); };
+  box.oninput = () => pick(false);
+  box.onchange = () => pick(false);
+  box.onblur = () => pick(true);
+  box.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); pick(true); } };
+  $('#odStop').onclick = () => { stopReplay(); drawMap(); };
   mapLayers.replay = g;
   show(d || onDateLast || S.today);
 }
