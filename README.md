@@ -16,8 +16,7 @@ It runs on two free services:
 1. Go to [supabase.com](https://supabase.com) and create a free account and a new project. Pick any name, and a region near you.
 2. Open **SQL Editor → New query**. Paste in all of `supabase/schema.sql` and click **Run**.
 3. Start a new query with all of `supabase/seed.sql` and run it. This loads your 74 trips, 364 flights and drives, 138 stays, 125 places and the people you traveled with.
-4. Start a new query with `supabase/seed-google-earth.sql` and run it. This loads your Google Earth folders and 603 pins.
-5. Open **Project Settings → API Keys**. Copy the **Project URL** and the **publishable** key (sb_publishable_…).
+4. Open **Project Settings → API Keys**. Copy the **Project URL** and the **publishable** key (sb_publishable_…).
 
 The seed files hold personal travel data, so they are kept out of this repository. Generate them with `tools/export_seed.py`.
 
@@ -79,6 +78,7 @@ A household's trips are the ones somebody in it was on. Deleting a whole trip ne
 - Where you slept, sized by nights.
 - Flights as great-circle arcs and drives as lines.
 - Countries shaded by nights, US states, and your bucket list in gold.
+- **Names along the bottom** to turn people on and off. One name shows that person's trips, more show the trips they were all on, and *Everyone's trips* gives each person their own color. Replay plays the same people.
 - **Replay**, which draws every flight and drive in order with a running mile counter at 1×, 4× or 16×.
 
 **Trips**
@@ -92,6 +92,7 @@ A household's trips are the ones somebody in it was on. Deleting a whole trip ne
 - Postcard-style stories with a map stamp, people's faces, polaroid photos and tags.
 - A story can hang on a trip, a flight or drive, a stay or a place.
 - Stories show up on each person's page and in Wrapped.
+- **Voice clips**: record someone telling a trip (**＋ Add → Voice** on a trip, or **Record while they talk** in Tell a trip), or add a voice memo. Recording keeps going while you use the rest of the app. Clips play on the trip, on the person's page and over the trip's replay. They're kept with the photos, under `voice/`, at about 20 MB an hour.
 
 **People**
 - An animated race of the people you travel with, by miles, trips or legs, faces climbing year by year.
