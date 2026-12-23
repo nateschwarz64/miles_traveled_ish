@@ -1,4 +1,5 @@
 // Data: talks to Supabase (or an in-memory copy for testing) and derives every stat from the raw rows.
+import { household as householdOf, touches, onlyUs } from './access.js';
 import { isDate, addDays, parseLL, groupBy, sum, uniq, hav, num, todayLocal, newId } from './util.js';
 
 export const TABLES = ['people','homes','countries','places','airports','trips','legs','stays','stories','photos','documents','wishes','packing','packing_checks','layers','pins'];
@@ -9,11 +10,12 @@ export const NEEDS_UPDATE = 30;
 export const KEY = { places: 'place', airports: 'code', countries: 'country', app_settings: 'key', routes: 'key' };
 const keyOf = t => KEY[t] || 'id';
 
+export const NOT_YOURS = "That's another part of the family's. You can look, but only they or an admin can change it.";
 // ------------------------------------------------------------------ adapters
 function supabaseAdapter(cfg) {
   const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
   // a column the app knows about but the database doesn't yet means an SQL update hasn't been run
-  const check = ({ data, error }) => { if (error) throw new Error(/column|schema cache/i.test(error.message) ? `${error.message}. Run the newest update file in Supabase (SQL Editor), then reload.` : error.message); return data; };
+  const check = ({ data, error }) => { if (error) throw new Error(/row-level security/i.test(error.message) ? NOT_YOURS : /column|schema cache/i.test(error.message) ? `${error.message}. Run the newest update file in Supabase (SQL Editor), then reload.` : error.message); return data; };
   // Supabase sends at most 1,000 rows per request however many are asked for, so keep asking until every row is in.
   // Sorted by key so pages never overlap or skip a row.
   const all = async (t, cols = '*') => {
@@ -102,8 +104,19 @@ export async function load() {
   derive();
 }
 function needTable(t) { if ((S.missing || []).includes(t)) throw new Error(!isAdmin() ? "This part isn't ready yet." : `Run update ${OPTIONAL[t]} in Supabase first (SQL Editor), then reload the app.`); }
+// Before saving: a trip or a photo sent with only a few columns still says whose it is, because the database checks that on
+// every save. Something a relative adds that's on no trip is tagged with them, or nobody could see it afterwards.
+function claim(table, row) {
+  const old = table === 'trips' ? S.X.trip[row.id] : table === 'photos' ? S.D.photos.find(p => p.id === row.id) : null;
+  if (old) row = Object.assign(table === 'photos' ? { trip_id: old.trip_id } : {}, { people: old.people }, row);
+  if (isAdmin() || !S.me) return row;
+  if (table === 'trips' && !touches(row.people, S.X.household)) throw new Error('Put yourself or someone in your own family on the trip.');
+  if (['legs', 'stays', 'summits', 'stories', 'photos'].includes(table) && !row.trip_id && !(old && old.trip_id) && !touches(row.people, S.X.household)) row = Object.assign({}, row, { people: (row.people || []).concat(S.me.id) });
+  return row;
+}
 export async function save(table, row) {
   needTable(table);
+  row = claim(table, row);
   const before = tripsOf(table, [row]);
   const saved = await db.upsert(table, ownList(table, row));
   const k = keyOf(table), list = S.D[table], i = list.findIndex(r => r[k] === saved[k]);
@@ -114,6 +127,7 @@ export async function save(table, row) {
 }
 export async function saveMany(table, rows) {
   needTable(table);
+  rows = rows.map(r => claim(table, r));
   const before = tripsOf(table, rows);
   rows = rows.map(r => ownList(table, r));
   await db.upsertMany(table, rows);
@@ -201,12 +215,14 @@ export function derive() {
   S.cache = {};
   const email = S.email && S.email.toLowerCase();
   S.me = D.people.find(p => p.email && p.email.toLowerCase() === email) || X.allFamily[0] || D.people[0] || null;
-  // two sides of the family: each person is on side 1, side 2, or both. You see your own side by default,
-  // and anyone can switch to everyone. It only filters what's shown; nothing is locked away.
+  X.household = S.me ? householdOf(D.people, S.me.id, S.today) : [];
+  // two sides of the family: each person is on side 1, side 2, or both. The database only sends people their own side;
+  // admins and anyone on both sides get everything and can switch what's shown.
   X.sideNames = Object.assign({ 1: 'Schwarz side', 2: 'Other side' }, sideNamesSaved(D));
   X.twoSides = D.people.some(p => p.side === '2' || p.side === 'both');
   const mine = sidesOf(S.me);
   if (!X.twoSides) S.side = 'all';
+  else if (!seesAll()) S.side = mine[0];
   else if (!S.side || (S.side !== 'all' && !['1', '2'].includes(S.side))) S.side = mine.length > 1 ? 'all' : mine[0];
   X.onSide = pid => S.side === 'all' || sidesOf(X.person[pid]).includes(S.side);
   X.sideTrips = S.side === 'all' ? D.trips : D.trips.filter(t => { const w = tripWho(t.id); return !w.length || w.some(X.onSide); });
@@ -253,6 +269,13 @@ export const sidesOf = p => !p ? ['1'] : p.side === 'both' ? ['1', '2'] : [p.sid
 function sideNamesSaved(D) { try { return JSON.parse(((D.app_settings || []).find(r => r.key === 'side_names') || {}).value || '{}'); } catch (e) { return {}; } }
 // admins invite people and choose who's on which side. Until someone is marked admin, everyone is one.
 export const isAdmin = () => !S.D.people.some(p => p.admin) || !!(S.me && S.me.admin);
+
+export const seesAll = () => isAdmin() || !!(S.me && S.me.side === 'both');
+// what someone who isn't an admin may change (access.js)
+export const mayPerson = id => isAdmin() || S.X.household.includes(id);
+export const mayTrip = id => isAdmin() || touches((S.X.trip[id] || {}).people, S.X.household);
+export const mayRow = r => isAdmin() || (r.trip_id ? mayTrip(r.trip_id) : touches(r.people, S.X.household));
+export const mayDropTrip = id => isAdmin() || onlyUs((S.X.trip[id] || {}).people, S.X.household);
 
 export const legEnds = l => {
   const X = S.X;
