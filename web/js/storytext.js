@@ -39,8 +39,10 @@ export function nightsIn(text) {
   const n = /^\d/.test(m[1]) ? Number(m[1]) : WORDS[m[1].toLowerCase()] || 1;
   return { nights: n * UNIT[m[2].toLowerCase()], sure: /^\d|^(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve)$/i.test(m[1]) && /night/i.test(m[2]) };
 }
+// how it ended, when the story says so: they moved there, or it was one way. Otherwise '' (they went home).
+export const endOf = text => /\bmov(?:ed|ing)\b[^\n]*\s*$/i.test(String(text || '').trim()) ? 'moved' : /\b(?:one[- ]way|didn'?t (?:come|go|fly|drive) (?:back|home)|never (?:came|went) (?:back|home))\b/i.test(text || '') ? 'oneway' : '';
 function readLine(line) {
-  let s = line, stop = { text: '', kind: 'stop', nights: null, sure: true, mode: null, vague: false };
+  let s = line.replace(/[,(]?\s*\b(?:one[- ]way|(?:and )?(?:they |we |i |he |she )?(?:didn'?t (?:come|go|fly|drive)|never (?:came|went)) (?:back|home))\b\)?/i, ' '), stop = { text: '', kind: 'stop', nights: null, sure: true, mode: null, vague: false };
   const cut = re => { const hit = re.test(s); if (hit) s = s.replace(re, ' '); return hit; };
   if (SAME_WAY.test(s)) return { ...stop, kind: 'same', mode: (HOW.find(([, re]) => re.test(s)) || [null])[0] };
   if (cut(AIRPORT_ONLY)) { stop.kind = 'layover'; stop.nights = 0; }
