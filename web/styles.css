@@ -329,6 +329,11 @@ video.scan { width: 100%; border-radius: 12px; background: #000; }
 .day-row .item { padding-top: 8px; padding-bottom: 8px; min-height: 0; }
 .day-night .grow { font-size: 14px; }
 .day-add { margin-top: 6px; }
+.day-jump { position: sticky; top: 26px; z-index: 5; display: flex; align-items: center; gap: 8px; padding: 8px 2px; background: var(--bg); }
+.day-jump input { flex: 1; max-width: 220px; }
+.day-row { scroll-margin-top: 90px; }
+.day-row.flash .card { animation: dayFlash 1.6s ease-out; }
+@keyframes dayFlash { from { box-shadow: 0 0 0 3px var(--gold); } to { box-shadow: 0 0 0 3px transparent; } }
 
 .road-note { position: absolute; left: 56px; top: 74px; z-index: 500; background: rgba(255,255,255,.92); color: #333; font-size: 12px; padding: 4px 9px; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.2); pointer-events: none; }
 .road-note.hidden { display: none; }
