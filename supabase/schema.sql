@@ -14,6 +14,7 @@ create table if not exists people (
   members text[] default '{}',                  -- for a group: people.id of everyone in it
   started date,                                 -- for a family group: the wedding day; before it the group doesn't exist yet
   side text default '1',                        -- side of the family: '1', '2' or 'both'
+  talked date,                                  -- the last time they were interviewed about their trips
   admin boolean default false,                  -- admins invite people and choose their side
   created_at timestamptz default now()
 );
@@ -57,6 +58,7 @@ create table if not exists trips (
   other_cost numeric, photo text,
   people text[] default '{}',                   -- who went (rows below only list people when they differ)
   groups text[] default '{}',                   -- group labels, like WR Team
+  skip text[] default '{}',                     -- interview questions nobody can answer: story, door, type, when, photo
   created_at timestamptz default now()
 );
 
@@ -74,6 +76,7 @@ create table if not exists legs (
   people text[] default '{}',                   -- people.id of everyone on this leg
   date_confidence text, notes text, photo text, name text, map_group text,
   class text, cost numeric, flight_no text,
+  door_hours numeric,                           -- on a travel day's first leg: door-to-door hours someone remembers
   created_at timestamptz default now()
 );
 
