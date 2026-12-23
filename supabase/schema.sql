@@ -136,6 +136,15 @@ create table if not exists photos (
   created_at timestamptz default now()
 );
 
+create table if not exists clips (
+  id text primary key default substr(md5(random()::text), 1, 10),
+  trip_id text references trips(id) on delete set null,
+  person_id text references people(id) on delete set null,  -- who's talking
+  path text not null,                            -- storage path in the "photos" bucket, under voice/
+  seconds numeric, note text,
+  created_at timestamptz default now()
+);
+
 create table if not exists documents (
   id text primary key default substr(md5(random()::text), 1, 10),
   person_id text references people(id) on delete cascade,
@@ -319,6 +328,17 @@ create policy edit on wishes for all to authenticated using (person_id = any((se
 create policy edit on documents for all to authenticated using (person_id = any((select my_household())::text[])) with check (person_id = any((select my_household())::text[]));
 create policy edit on packing_checks for all to authenticated using (trip_id = any((select my_edit_trips())::text[])) with check (trip_id = any((select my_edit_trips())::text[]));
 
+-- Voice clips go with their trip, like photos do (update 70).
+alter table clips enable row level security;
+drop policy if exists admin_all on clips;
+drop policy if exists see on clips;
+drop policy if exists edit on clips;
+create policy admin_all on clips for all to authenticated using ((select is_admin())) with check ((select is_admin()));
+create policy see on clips for select to authenticated using ((select sees_all()) or trip_id = any((select my_trips())::text[]) or (trip_id is null and person_id = any((select my_side())::text[])));
+create policy edit on clips for all to authenticated
+  using (trip_id = any((select my_edit_trips())::text[]) or (trip_id is null and person_id = any((select my_household())::text[])))
+  with check (trip_id = any((select my_edit_trips())::text[]) or (trip_id is null and person_id = any((select my_household())::text[])));
+
 -- Only admins can change a sign-in email, an admin mark or a side of the family, or delete a person (update 63).
 create or replace function guard_people() returns trigger
 language plpgsql set search_path = public as $$
@@ -364,11 +384,13 @@ drop policy if exists photos_change on storage.objects;
 drop policy if exists photos_remove on storage.objects;
 create policy photos_see on storage.objects for select to authenticated using (bucket_id = 'photos' and (
   (select sees_all()) or ((select is_member()) and owner_id = (select auth.uid())::text)
-  or name in (select p.path from public.photos p) or name in (select f.photo from public.people f where f.photo is not null)));
+  or name in (select p.path from public.photos p) or name in (select f.photo from public.people f where f.photo is not null)
+  or name in (select c.path from public.clips c)));
 create policy photos_add on storage.objects for insert to authenticated with check (bucket_id = 'photos' and (select is_member()));
 create policy photos_change on storage.objects for update to authenticated
   using (bucket_id = 'photos' and ((select is_admin()) or ((select is_member()) and owner_id = (select auth.uid())::text)))
   with check (bucket_id = 'photos' and ((select is_admin()) or ((select is_member()) and owner_id = (select auth.uid())::text)));
 create policy photos_remove on storage.objects for delete to authenticated using (bucket_id = 'photos' and (
   (select is_admin()) or ((select is_member()) and (owner_id = (select auth.uid())::text
-  or name in (select p.path from public.photos p where p.trip_id = any((select my_edit_trips())::text[]))))));
+  or name in (select p.path from public.photos p where p.trip_id = any((select my_edit_trips())::text[]))
+  or name in (select c.path from public.clips c where c.trip_id = any((select my_edit_trips())::text[]))))));

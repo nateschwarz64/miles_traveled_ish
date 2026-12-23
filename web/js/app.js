@@ -10,6 +10,7 @@ import { parseMapsLink, photonHit, photonUrl, directionStops } from './placelink
 import { readStory, fillNights, readWhen, nightsIn, enterInList, isProse, endOf } from './storytext.js';
 import { tripAsks, personAsks, interviewOrder, readHours } from './interview.js';
 import { pickFacts, ageOn } from './facts.js';
+import * as voice from './voice.js';
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
@@ -116,7 +117,7 @@ const MAY = {
   editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
   dayLeg: onTrip, dayNight: onTrip, dayExtend: onTrip, askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
   editLeg: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
-  editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'),
+  editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'), newVoice: a => onTrip(a), deleteClip: a => { const c = D().clips.find(x => x.id === a); return !c || onTrip(c.trip_id); },
   editPerson: a => mayPerson(a) && (!isGroup(a) || isAdmin()), facePhoto: a => mayPerson(a) && (!isGroup(a) || isAdmin()), newHome: onPerson, copyHomes: onPerson, editHome: onHome, deleteHome: onHome, addWish: () => mayPerson(S.focus),
   deleteWish: a => mayPerson((D().wishes.find(w => w.id === a) || {}).person_id), shareStays: anAdmin, talkedTo: anAdmin, interviews: anAdmin, interview: anAdmin,
   newGroup: anAdmin, addMember: anAdmin, deletePerson: anAdmin, saveSides: anAdmin, places: anAdmin, editPlace: anAdmin, mergePlace: anAdmin, deletePlace: anAdmin, placeSpots: anAdmin,
@@ -630,8 +631,9 @@ function tripHtml(id) {
     ${t.notes ? `<p class="small muted">${esc(t.notes)}</p>` : ''}
     <div class="row wrap" style="gap:8px;margin:12px 0">
       <button class="btn gold" data-click="flyover" data-arg="${esc(id)}">▶ Replay this trip</button>
-      <details class="pop" name="tripPop"><summary class="btn">＋ Add</summary><div class="card list">${[['nextStop', '🧳', 'Place'], ['addPhotos', '📷', 'Photos'], ['newStory', '✎', 'Story'], ['newSummit', '⛰', 'Summit']].map(popRow).join('')}</div></details>
+      <details class="pop" name="tripPop"><summary class="btn">＋ Add</summary><div class="card list">${[['nextStop', '🧳', 'Place'], ['addPhotos', '📷', 'Photos'], ['newStory', '✎', 'Story'], ['newSummit', '⛰', 'Summit'], ...(hasVoice() ? [['newVoice', '🎙', 'Voice']] : [])].map(popRow).join('')}</div></details>
       <details class="pop" name="tripPop"><summary class="btn ghost">More</summary><div class="card list">${[['editTrip', '✎', 'Edit trip'], ['dayByDay', '📅', 'Day by day'], ['mapTrip', '🗺', 'Show on the big map'], ...(asksFor(id).length ? [['askTrip', '❓', "What's still missing"]] : []), ['deleteTrip', '🗑', 'Delete trip']].map(popRow).join('')}</div></details></div>
+    ${clipsHtml(X().clipsByTrip.get(id))}
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
     ${(X().summitsByTrip.get(id) || []).length ? `<div class="section"><h3>Summits (${(X().summitsByTrip.get(id) || []).length})</h3></div><div class="card list">${(X().summitsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1).map(summitRow).join('')}</div>` : ''}
@@ -2120,6 +2122,7 @@ function personHtml(id) {
       <div class="grid">${statCard(fmt(c.miles), 'miles together')}${statCard(c.trips, 'trips together')}${statCard(c.legs, 'flights & drives')}${statCard(countries.length, 'countries together')}</div>
       <p class="small">First trip together ${niceDate(c.first) || '?'}; most recent ${niceDate(c.last) || '?'}.${longest ? ` Longest ride together: ${esc(legName(longest))}, ${fmt(longest.miles)} mi.` : ''}${countries.length ? ` Countries: ${esc(countries.join(', '))}.` : ''}</p>
       <div id="yearsTogether"></div>` : ''}
+    ${clipsHtml(D().clips.filter(c => c.person_id === id), true)}
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
     ${(() => { const sm = D().summits.filter(x => has(x, id) && (isMe || has(x, S.focus)) && (x.status || 'Climbed') === 'Climbed'); return sm.length ? `<div class="section"><h3>${isMe ? 'Summits' : 'Summits together'} (${sm.length})</h3></div><div class="card list">${sm.map(summitRow).join('')}</div>` : ''; })()}
@@ -2680,10 +2683,10 @@ async function flyover(id, life) {
   const t = X().trip[id]; if (!t) return;
   const { legs, stays, ev } = flyEvents(id);
   if (!legs.length && !stays.length) return life ? null : toast('Add flights, drives or stays to replay this trip.', true);
-  const box = $('#wrapped'); box.classList.remove('hidden');
+  stopClip(); const box = $('#wrapped'); box.classList.remove('hidden');
   box.style.background = 'radial-gradient(120% 90% at 20% 10%, #1f2a44, #0d1018)';
   box.classList.toggle('life', !!life);
-  box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="fly-title">${life ? `<span>${esc(life.label())}</span>` : ''}<b>${esc(t.name)}</b><div class="fly-hud"><span id="flyDate">${t.start_date ? niceDate(t.start_date) : ''}</span><span><b id="flyMiles">0</b> mi</span></div></div>
+  box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="fly-title">${life ? `<span>${esc(life.label())}</span>` : ''}<b>${esc(t.name)}</b><div class="fly-hud"><span id="flyDate">${t.start_date ? niceDate(t.start_date) : ''}</span><span><b id="flyMiles">0</b> mi</span></div>${(X().clipsByTrip.get(id) || []).length ? `<div class="fly-voices">${X().clipsByTrip.get(id).map(c => `<button class="btn small" data-click="playClip" data-arg="${esc(c.id)}">${clipLabel(c)}</button>`).join('')}</div>` : ''}</div>
     <canvas class="fly-canvas"></canvas><div class="fly-elev hidden"></div><div class="fly-card hidden"></div><div class="fly-photo hidden"></div><div class="fly-attr" style="display:none">Imagery © Esri, Maxar, Earthstar Geographics · Towns © OpenStreetMap</div>${life ? life.bar() : ''}`;
   const st = life ? life.cur : { stop: false }, ctl = life || { paused: false, speed: 1 };
   if (life) life.wire(box);
@@ -3682,7 +3685,7 @@ function fixSheet() {
 }
 function backupSheet() {
   openSheet('Backups', () => `
-    <div class="card"><p class="small muted">The data file has every trip, flight, stay, place, person and story. Photos come as a separate .zip. Keep both somewhere safe, like Google Drive. Restoring adds back anything missing and puts matching rows back to the backup's version; anything added since stays.</p>
+    <div class="card"><p class="small muted">The data file has every trip, flight, stay, place, person and story. Photos and voice recordings come as a separate .zip. Keep both somewhere safe, like Google Drive. Restoring adds back anything missing and puts matching rows back to the backup's version; anything added since stays.</p>
       <div class="row wrap" style="gap:8px"><button class="btn small ghost" data-click="exportJson">Download data</button><button class="btn small ghost" data-click="exportPhotos">Download photos (.zip)</button><button class="btn small ghost" data-click="restoreBackup">Restore from backup</button></div></div>
     <div class="section"><h3>Old app photos</h3></div>
     <div class="card"><p class="small muted">Pick the files from your old AppSheet folders (Trips_Images, Legs_Images…). Each one is matched to its trip or flight by file name.</p><button class="btn small ghost" data-click="importLegacy">Choose photos</button></div>`);
@@ -3737,7 +3740,7 @@ function lastBackup() { try { return localStorage.getItem(BACKUP_KEY) || ''; } c
 function setLastBackup() { try { localStorage.setItem(BACKUP_KEY, S.today); } catch (e) { /* private mode: no reminder, nothing else breaks */ } }
 function downloadBlob(blob, name) { const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000); }
 async function exportPhotos() {
-  const paths = uniq(['photos', 'people', 'trips', 'legs'].flatMap(t => D()[t].map(r => t === 'photos' ? r.path : r.photo)).filter(Boolean));
+  const paths = uniq(['photos', 'people', 'trips', 'legs', 'clips'].flatMap(t => D()[t].map(r => t === 'photos' || t === 'clips' ? r.path : r.photo)).filter(Boolean));
   if (!paths.length) return toast('No photos yet.');
   const zip = new JSZip(); let done = 0, missing = 0;
   for (let i = 0; i < paths.length; i += 50) {
@@ -3751,7 +3754,7 @@ async function exportPhotos() {
   toast(`Saved ${paths.length - missing} photos${missing ? ` (${missing} could not be found)` : ''}.`);
 }
 // parents before children, so every reference already exists when a row lands
-const RESTORE_ORDER = ['countries', 'people', 'places', 'airports', 'trips', 'legs', 'stays', 'summits', 'stories', 'photos', 'documents', 'wishes', 'packing', 'packing_checks', 'homes', 'layers', 'pins'];
+const RESTORE_ORDER = ['countries', 'people', 'places', 'airports', 'trips', 'legs', 'stays', 'summits', 'stories', 'photos', 'documents', 'wishes', 'packing', 'packing_checks', 'homes', 'layers', 'pins', 'clips'];
 // a backup made by an older version: bring its rows up to today's columns and words (same as update 16)
 const SURE_OLD = { 'Estimated dates': 'Estimated', 'Estimated length': 'Estimated', 'Estimated date': 'Estimated', 'Fixed year': 'Rough guess', Logged: 'Exact', 'From flights/drives': 'Exact', 'Logged live': 'Exact', Added: 'Exact', 'No date': null, 'No dates': null };
 function upgradeRow(t, r) {
@@ -3914,6 +3917,7 @@ function storyBox(pid) {
       <label for="toldFrom">🏠 Home</label><input id="toldFrom" list="placesList" value="${esc(told.from)}" autocomplete="off"><div id="toldHomeNote" class="tiny muted" style="margin-top:3px"></div>
       <label class="told-keep" id="toldKeep" hidden><input type="checkbox" id="toldKeepBox" ${told.keepHome ? 'checked' : ''}><span id="toldKeepWho"></span></label>
       <div class="told-end" role="radiogroup" aria-label="How the trip ends">${[['home', '🏠 Ends at home'], ['moved', '📦 They moved there'], ['oneway', '→ One way']].map(([v, l]) => `<label><input type="radio" name="toldEnd" value="${v}"><span>${l}</span></label>`).join('')}</div>
+      ${hasVoice() ? `<button type="button" class="btn small ghost" style="margin-top:12px" data-click="newVoice" data-arg="|told">🎙 Record while they talk</button>` : ''}
       <label for="toldText">Stops, one per line</label><textarea id="toldText" rows="8" placeholder="1. JFK, airport only&#10;2. Jakarta, 3 nights&#10;3. train to Bandung&#10;4. the mountains&#10;5. flew back the same way">${esc(told.text)}</textarea>
       <div class="tiny muted" style="margin-top:3px">Enter adds the next number. Say "airport only", "3 nights", "by train" or "same way back" and it's understood. A Google Maps route link works too. So do plain sentences.<button type="button" class="btn small ghost" id="toldBack" data-click="toldWords" hidden>Show my own words again</button></div>
       <div class="two"><div><label for="toldWhen">When</label><input id="toldWhen" value="${esc(told.when)}" placeholder="June 2004, or just 2004" autocomplete="off"></div><div><label for="toldLong">How long (optional)</label><input id="toldLong" value="${esc(told.long)}" placeholder="2 weeks" autocomplete="off"></div></div>
@@ -4019,9 +4023,96 @@ async function saveTold() {
   const homes = (told.keepHome && told.from && start ? toldHomeless(day0).map(p => ({ person_id: p, from_date: day0, place: start.value })) : [])
     .concat(end === 'moved' ? who.filter(p => homeOn(d, p) !== cur.value).map(p => ({ person_id: p, from_date: addDays(day0, nights - (rows[rows.length - 1].nights || 0)), place: cur.value })) : []).filter(h => mayPerson(h.person_id)).map(h => ({ id: newId(), ...h }));
   if (homes.length) await saveMany('homes', homes);
+  if ((take.on || take.file) && !take.trip) Object.assign(take, { trip: tid, who: take.who || who[0] });   // what's being recorded is about this trip
   told = null; toldRows = []; try { localStorage.removeItem(TOLD_KEY); } catch (e) {}
   toast(`Made ${trip.name}: ${rides(legs)}${legs.length ? ', ' : ''}${nights} night${nights === 1 ? '' : 's'}`); closeAll(); refresh(); tripDetail(tid); askTrip(tid, true);
 }
+// ------------------------------------------------------------------ voice clips
+// Someone telling a trip in their own voice (voice.js records). Recording goes on while you use the rest of the app,
+// with a small bar to stop it. A take is kept on this device until it's saved or thrown away.
+const hasVoice = () => !(S.missing || []).includes('clips');
+let take = { on: false, trip: '', who: '', file: null };   // file: { blob, ext, seconds } once stopped
+const clipPath = c => `voice/${c.trip_id || 'misc'}/${c.id}.${c.ext}`;
+const clipLabel = c => `<span class="clip-i" data-clip="${esc(c.id)}">${playing.id === c.id ? '⏸' : '▶'}</span> ${esc(String(P0(c.person_id || '').name || 'Someone').split(' ')[0])}, ${voice.clock(c.seconds)}`;
+function clipsHtml(list, withTrip) {
+  if (!list || !list.length) return '';
+  return `<div class="section"><h3>In their own voice</h3></div><div class="card list">${list.slice().sort((a, b) => String(a.created_at) < String(b.created_at) ? -1 : 1).map(c => `<div class="item"><button class="btn small" data-click="playClip" data-arg="${esc(c.id)}">${clipLabel(c)}</button>
+    <div class="grow"><div class="t">${esc(c.note || (withTrip ? (X().trip[c.trip_id] || {}).name : '') || '')}</div>${withTrip && c.note && X().trip[c.trip_id] ? `<div class="s">${esc(X().trip[c.trip_id].name)}</div>` : ''}</div><button class="icon small" title="Delete" aria-label="Delete this recording" data-click="deleteClip" data-arg="${esc(c.id)}">🗑</button></div>`).join('')}</div>`;
+}
+const sound = new Audio(), playing = { id: null, inReplay: false };
+function markClips() { document.querySelectorAll('.clip-i').forEach(e => { e.textContent = playing.id === e.dataset.clip && !sound.paused ? '⏸' : '▶'; }); }
+function stopClip() { sound.pause(); playing.id = null; markClips(); }
+['play', 'pause'].forEach(k => sound.addEventListener(k, markClips));
+sound.addEventListener('ended', stopClip);
+// closing a replay stops the voice that was playing over it
+sound.addEventListener('timeupdate', () => { if (playing.inReplay && $('#wrapped').classList.contains('hidden')) stopClip(); });
+async function playClip(id) {
+  if (playing.id === id) return sound.paused ? sound.play() : sound.pause();
+  const c = D().clips.find(x => x.id === id); if (!c) return;
+  stopClip(); playing.id = id; playing.inReplay = !$('#wrapped').classList.contains('hidden');
+  const url = (await db.sign([c.path]))[c.path]; if (playing.id !== id) return;       // another one was tapped meanwhile
+  if (!url) { playing.id = null; throw new Error("Couldn't open that recording."); }
+  sound.src = url; await sound.play().catch(() => { playing.id = null; throw new Error("This browser can't play that recording."); });
+}
+// arg: "tripId", or "|who" from the story box ("told" = whoever is ticked there) or an interview
+function newVoice(arg) {
+  let [trip, who] = String(arg || '').split('|');
+  if (who === 'told') who = told ? told.people.find(p => !isGroup(p)) : '';
+  if (take.on) return toast('Already recording. Stop that one first.');
+  if (take.file) return saveVoice();
+  if (trip && !who) who = tripWho(trip).includes(S.focus) ? S.focus : tripWho(trip)[0];
+  take = { on: false, trip, who: who || '', file: null };
+  if (voice.canRecord() && !trip) return startVoice();     // while they talk: no extra step
+  openSheet('Record a voice', `<p class="small muted">Someone telling this trip in their own words. It plays on the trip and over its replay.</p>
+    <div class="row wrap" style="gap:8px">${voice.canRecord() ? '<button class="btn gold" data-click="startVoice">● Start recording</button>' : ''}<button class="btn ghost" data-click="pickVoice">Choose a sound file</button></div>
+    <p class="tiny muted" style="margin-top:10px">You can keep using the app while it records.${voice.canRecord() ? ' A voice memo from a phone works too.' : ' This browser can\'t record, but a voice memo from a phone works.'}</p>`);
+}
+function startVoice() {
+  return submit(async () => {
+    const at = sheetStack.length && $('#sheetTitle').textContent === 'Record a voice';
+    await voice.start({ onStopped: file => { take.on = false; take.file = file; voiceBar(); if (!file.blob.size) { take.file = null; voiceBar(); return toast('Nothing was recorded. Check the microphone.', true); } saveVoice(); } });
+    take.on = true; voiceBar(); if (at) closeSheet(); toast('Recording');
+  });
+}
+let barTick = 0;
+function voiceBar() {
+  let b = $('#voiceBar'); if (!b) { b = document.createElement('div'); b.id = 'voiceBar'; b.className = 'voice-bar'; document.body.appendChild(b); }
+  clearInterval(barTick); b.classList.toggle('hidden', !take.on && !take.file); b.classList.toggle('on', take.on);
+  if (take.on) {
+    b.innerHTML = '<i></i><span id="voiceClock" role="timer">0:00</span><button class="btn small" data-click="stopVoice">Stop</button>';
+    const tick = () => { if (voice.live) $('#voiceClock').textContent = voice.clock(voice.live.seconds()); }; tick(); barTick = setInterval(tick, 500);
+  } else if (take.file) b.innerHTML = `<span>${voice.clock(take.file.seconds)} recorded, not saved</span><button class="btn small" data-click="saveVoice">Save it</button>`;
+}
+window.addEventListener('beforeunload', e => { if (take.on || take.file) { e.preventDefault(); e.returnValue = ''; } });
+function pickVoice() {
+  pickFiles(false, async files => {
+    const f = files[0], ext = voice.extOf(f.type, f.name); if (!ext) throw new Error('Pick a sound file, like an .m4a voice memo or an .mp3.');
+    const url = URL.createObjectURL(f), a = new Audio(url);
+    const seconds = await new Promise(ok => { a.onloadedmetadata = () => ok(isFinite(a.duration) ? Math.round(a.duration) : 0); a.onerror = () => ok(0); setTimeout(() => ok(0), 8000); }); URL.revokeObjectURL(url);
+    take.file = { blob: new Blob([f], { type: voice.typeOf(ext) }), ext, seconds }; voiceBar(); closeSheet(); saveVoice();
+  }, 'audio/*,.m4a,.mp3,.aac,.wav,.webm,.ogg');
+}
+function saveVoice() {
+  const file = take.file; if (!file) return;
+  if (sheetStack.length && $('#voiceF')) return;            // already open
+  const people = D().people.filter(p => p.kind !== 'group' && X().seen(p.id) && (p.kind === 'family' || p.id === take.who)).sort((a, b) => a.name.localeCompare(b.name));
+  const url = URL.createObjectURL(file.blob);
+  openSheet('Save the recording', () => `<audio controls src="${url}" style="width:100%"></audio>
+    <form id="voiceF">${field({ k: 'person_id', label: "Who's talking", type: 'select', options: people.map(p => [p.id, p.name]), value: take.who || S.focus })}
+    ${field({ k: 'trip_id', label: 'About which trip', type: 'select', options: tripOptions(), value: take.trip })}
+    ${field({ k: 'note', label: 'What about (optional)', ph: 'The night the bus broke down' })}
+    <div class="row" style="margin-top:16px"><button class="btn grow">Save</button><a class="btn ghost" href="${url}" download="recording-${S.today}.${file.ext}">Download</a><button type="button" class="btn danger" data-click="dropVoice">Throw away</button></div></form>`,
+  body => body.querySelector('#voiceF').onsubmit = e => { e.preventDefault(); submit(async () => {
+    const r = readForm(e.target); if (!r.trip_id) throw new Error('Pick the trip it belongs to. If it isn\'t in the app yet, make the trip first; the recording waits.');
+    if (file.blob.size > voice.MAX_BYTES) throw new Error('That recording is over 50 MB, too big to store. Download it and cut it into parts.');
+    const c = { id: newId(), trip_id: r.trip_id, person_id: r.person_id, seconds: file.seconds, note: r.note || null }; c.path = clipPath(Object.assign({ ext: file.ext }, c));
+    toast('Saving the recording…'); await db.upload(c.path, file.blob);
+    try { await save('clips', c); } catch (err) { await db.removeFile(c.path); throw err; }
+    take = { on: false, trip: '', who: '', file: null }; voiceBar(); toast('Recording saved'); closeSheet(); refresh();
+  }); });
+}
+function dropVoice() { if (!confirm("Throw this recording away? This can't be undone.")) return; take = { on: false, trip: '', who: '', file: null }; voiceBar(); closeSheet(); }
+
 // ------------------------------------------------------------------ before they go, and who to interview
 // Two or three quick questions while the person who told a trip is still in the room (interview.js picks them). Any of
 // them can be left blank: it stays on that person's interview page until it's answered or marked "They don't know".
@@ -4098,7 +4189,7 @@ function interviewSheet(id) {
     // day hikes would bury the real trips, and the longest trips have the most to tell
     const open = r.trips.filter(t => !(isDate(t.start_date) && t.start_date > S.today) && (tripDays(t) || 2) > 1).map(t => ({ t, k: asksFor(t.id) })).filter(x => x.k.length).sort((a, b) => b.k.length - a.k.length || (tripDays(b.t) || 0) - (tripDays(a.t) || 0));
     const row = ({ t, k }) => `<div class="item tap" data-click="askTrip" data-arg="${esc(t.id)}"><div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${isDate(t.start_date) ? t.start_date.slice(0, 4) + ' · ' : ''}missing ${esc(k.map(x => NAMES[x]).join(', '))}</div></div><span class="icon">›</span></div>`;
-    return `<div class="row wrap" style="gap:8px"><button class="btn gold" data-click="storyBox" data-arg="${esc(id)}">🗣 Tell a trip</button>${canTalk() ? `<button class="btn ghost" data-click="talkedTo" data-arg="${esc(id)}">${p.talked === S.today ? '✓ Talked today' : 'Mark as talked today'}</button>` : ''}<button class="btn ghost" data-click="person" data-arg="${esc(id)}">Their page</button></div>
+    return `<div class="row wrap" style="gap:8px"><button class="btn gold" data-click="storyBox" data-arg="${esc(id)}">🗣 Tell a trip</button>${hasVoice() ? `<button class="btn ghost" data-click="newVoice" data-arg="|${esc(id)}">🎙 Record</button>` : ''}${canTalk() ? `<button class="btn ghost" data-click="talkedTo" data-arg="${esc(id)}">${p.talked === S.today ? '✓ Talked today' : 'Mark as talked today'}</button>` : ''}<button class="btn ghost" data-click="person" data-arg="${esc(id)}">Their page</button></div>
       ${canTalk() && p.talked && p.talked !== S.today ? `<p class="small muted" style="margin:8px 0 0">Last talked ${niceDate(p.talked)}.</p>` : ''}
       ${q.length ? `<div class="section"><h3>Ask ${esc(p.name)}</h3></div><div class="card"><ul class="ask-list">${q.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${open.length ? `<div class="section"><h3>About trips already here</h3><span class="kicker">${open.length}</span></div><div class="card list">${open.slice(0, 6).map(row).join('')}</div>${open.length > 6 ? `<details class="card"><summary>${open.length - 6} more</summary><div class="list">${open.slice(6).map(row).join('')}</div></details>` : ''}` : ''}`;
@@ -4111,6 +4202,8 @@ async function confirmDel(table, id, what, cleanup) {
 const ACTIONS = {
   storyBox: a => storyBox(a), interviews: () => interviewsSheet(), interview: a => interviewSheet(a), askTrip: a => askTrip(a), askTeller: a => { asked.teller = a; showAsk(); }, askType: a => { asked.type = asked.type === a ? '' : a; showAsk(); }, askSkip: a => skipAsk(a), askPhoto: () => askPhoto(), askReplay: () => submit(() => saveAsk(true)),
   talkedTo: a => submit(async () => { const p = P0(a), on = p.talked === S.today; await save('people', { id: p.id, name: p.name, talked: on ? null : S.today }); toast(on ? 'Unmarked' : `Marked: talked to ${p.name} today`); refresh(); }), toldPick: a => toldPick(a), toldSort: () => toldSort(), toldWords: () => { $('#toldText').value = told.text = told.said; told.said = ''; keepTold(); readTold(); }, toldSame: () => toldAdd('same way back'), toldClear: () => { if (told && told.text.trim() && !confirm('Clear this story?')) return; told = Object.assign(toldNew(), { people: told ? told.people : [], from: told ? told.from : '' }); keepTold(); toldRows = []; closeSheet(); storyBox(); },
+  newVoice: a => newVoice(a), startVoice: () => startVoice(), stopVoice: () => { if (voice.live) voice.live.stop(); }, saveVoice: () => saveVoice(), dropVoice: () => dropVoice(), pickVoice: () => pickVoice(), playClip: a => playClip(a).catch(err => toast(err.message, true)),
+  deleteClip: a => { const c = D().clips.find(x => x.id === a); confirmDel('clips', a, 'this recording', async () => { stopClip(); await db.removeFile(c.path); }); },
   places: () => placesSheet(), peopleSheet: () => peopleSheet(),
   mergePlace: a => submit(async () => { const v = $('#mergeTo').value.trim(); if (!v) throw new Error('Type the right place.'); const to = await placeFor(v); if (!to) return; const n = placeUses(a); await mergePlace(a, to); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${to}`); closeSheet(); refresh(); }),
   deletePlace: a => { if (placeUses(a)) return toast('Something still uses this place.', true); confirmDel('places', a, a); },

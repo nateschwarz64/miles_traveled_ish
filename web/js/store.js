@@ -4,7 +4,7 @@ import { isDate, addDays, parseLL, groupBy, sum, uniq, hav, num, todayLocal, new
 
 export const TABLES = ['people','homes','countries','places','airports','trips','legs','stays','stories','photos','documents','wishes','packing','packing_checks','layers','pins'];
 // tables added by later SQL updates: the app still loads before they exist, and says which update to run
-export const OPTIONAL = { summits: 15, app_settings: 16 };
+export const OPTIONAL = { summits: 15, app_settings: 16, clips: 70 };
 // the newest SQL update this version of the app needs (each update file records its number in app_settings)
 export const NEEDS_UPDATE = 30;
 export const KEY = { places: 'place', airports: 'code', countries: 'country', app_settings: 'key', routes: 'key' };
@@ -73,7 +73,7 @@ function localAdapter(seed) {
     kind: 'local',
     async email() { return (db.people.find(p => p.email) || {}).email || 'demo@example.com'; },
     async signIn() {}, async signOut() {}, async setPassword() {}, onAuth() {},
-    async loadAll() { return JSON.parse(JSON.stringify(db)); },
+    async loadAll() { return JSON.parse(JSON.stringify(Object.assign({}, db, { missing: seed.missing || [] }))); },
     routes: { async list() { return db.routes || []; }, async put(row) { (db.routes = (db.routes || []).filter(r => r.key !== row.key)).push(row); } },
     async upsert(t, row) {
       const k = keyOf(t); if (!row[k]) row[k] = newId();
@@ -207,6 +207,7 @@ export function derive() {
   X.photosByTrip = groupBy(D.photos, p => p.trip_id || '');
   X.pinsByTrip = groupBy(D.pins, p => p.trip_id || '');
   X.summitsByTrip = groupBy(D.summits || [], s => s.trip_id || '');
+  X.clipsByTrip = groupBy(D.clips || [], c => c.trip_id || '');
   X.countryOf = p => (X.place[p] || {}).country || '';
   X.stateOf = p => (X.place[p] || {}).state || '';
   X.allFamily = D.people.filter(p => p.kind === 'family');

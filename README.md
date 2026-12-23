@@ -92,6 +92,7 @@ A household's trips are the ones somebody in it was on. Deleting a whole trip ne
 - Postcard-style stories with a map stamp, people's faces, polaroid photos and tags.
 - A story can hang on a trip, a flight or drive, a stay or a place.
 - Stories show up on each person's page and in Wrapped.
+- **Voice clips**: record someone telling a trip (**＋ Add → Voice** on a trip, or **Record while they talk** in Tell a trip), or add a voice memo. Recording keeps going while you use the rest of the app. Clips play on the trip, on the person's page and over the trip's replay. They're kept with the photos, under `voice/`, at about 20 MB an hour.
 
 **People**
 - An animated race of the people you travel with, by miles, trips or legs, faces climbing year by year.
