@@ -11,6 +11,7 @@ import { readStory, fillNights, readWhen, nightsIn, enterInList, isProse, endOf 
 import { tripAsks, personAsks, interviewOrder, readHours } from './interview.js';
 import { pickFacts, ageOn } from './facts.js';
 import * as voice from './voice.js';
+import { tripsFor, nameList, countWords } from './together.js';
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
@@ -137,7 +138,7 @@ function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage
 // The top bar shows only who you're viewing as. Tap it for the "View as" sheet: search, family side,
 // and every family profile grouped by household.
 function renderWho() {
-  const fam = X().family, f = S.focus && P0(S.focus);
+  const fam = X().family, f = UI.page !== 'map' && S.focus && P0(S.focus);     // the map has its own names to tap
   $('#whoBar').innerHTML = f && (fam.length > 1 || X().twoSides) ? `<button class="who-pill" data-click="pickWho" aria-label="Viewing as ${esc(f.name)}. Switch person">${avatar(f, 28)}<span>${esc(String(f.name || '').split(' ')[0])}</span><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 3.5l3 3 3-3"/></svg></button>` : '';
   hydrateImages($('#whoBar'));
 }
@@ -447,7 +448,7 @@ function fitWorld(places, opts = {}, pts = places) {
   if (e - w < .02 && n - s < .02) return map.setView(b.getCenter(), Math.min(12, opts.maxZoom || 12));
   // a frame later, so a replay's bar along the bottom is drawn by then and nothing is fitted in under it
   requestAnimationFrame(() => {
-    const bar = $('#replayBar'), under = bar && !bar.classList.contains('hidden') ? bar.offsetHeight + 16 : 0, pad = 24;
+    const under = Math.max(0, ...['#replayBar', '#mapWho'].map(q => $(q)).filter(b => b && b.offsetHeight).map(b => b.offsetHeight + 16)), pad = 24;
     map.fitBounds(b, Object.assign({ paddingTopLeft: [pad, pad], paddingBottomRight: [pad, pad + under], maxZoom: 12 }, opts));
   });
 }
@@ -2914,7 +2915,7 @@ async function flyover(id, life) {
 // same photo stops), with a title card between trips. It can take hours, so it remembers where you left off,
 // and the bar at the bottom jumps around: previous/next trip, a timeline you tap to land on any year, a trip list.
 const LIFE_KEY = 'lifeReplay';
-const lifeTrips = () => { const P = F(); return playable(D().trips.filter(t => P.mine(t.id))); };
+const lifeTrips = () => { const P = person(viewId()); return playable(D().trips.filter(t => P.mine(t.id))); };
 // trips with something to play, oldest first
 function playable(trips) {
   return trips.map(t => {
@@ -2995,44 +2996,51 @@ async function playLife(list, start, show = false) {
   }
   document.removeEventListener('keydown', keys);
   if (!show) lifeSave({ trip: null });
-  const P = show ? { miles: sum(list, x => tripMiles(x.t.id)), visited: uniq(list.flatMap(x => tripCountries(x.t.id))) } : F(), card = box.querySelector('.fly-card');
+  const P = show ? { miles: sum(list, x => tripMiles(x.t.id)), visited: uniq(list.flatMap(x => tripCountries(x.t.id))) } : person(viewId()), card = box.querySelector('.fly-card');
   if (card) { card.innerHTML = `<div class="k">${show ? 'The end' : "That's everything so far"}</div><b>${fmt(list.length)} trip${list.length === 1 ? '' : 's'}</b><div class="fly-stats"><div><b>${fmt(P.miles)}</b><span>miles</span></div><div><b>${P.visited.length}</b><span>countries</span></div></div><div class="row" style="gap:8px;justify-content:center;margin-top:10px"><button class="btn small fly-done" data-w="close">Done</button></div>`; card.classList.remove('hidden'); card.classList.add('end'); }
   box.onclick = e => { if (e.target.closest('[data-w=close]')) close(); };
 }
 
 // ------------------------------------------------------------------ REPLAY (one button, four choices)
 function replayMenu() {
-  const saved = lifeSaved(), at = saved.trip && X().trip[saved.trip];
+  if (UI.page !== 'map') resetWho();
+  const saved = lifeSaved(), at = saved.trip && X().trip[saved.trip], ids = whoOn(), n = ids.length, names = esc(whoWords(ids)), trips = tripsOf(ids, mapOpts.apart).length, words = countWords(trips, n, mapOpts.apart);
   const row = (click, icon, t, sub) => `<div class="item tap" data-click="${click}"><span style="font-size:28px;width:40px;text-align:center">${icon}</span><div class="grow"><div class="t" style="font-size:17px">${t}</div><div class="s">${sub}</div></div>›</div>`;
-  openSheet('Replay', () => `<div class="list">
-    ${row('pickShow', '🎬', 'Trips, with photos', 'Play one, or pick a few for tonight')}
-    ${X().family.length > 1 ? row('familyReplay', '👨‍👩‍👧', 'The family together', 'Everyone moving on one map, year by year') : ''}
-    ${row('onDate', '📅', 'Pick a date', X().family.length > 1 ? 'Where everyone was that night' : 'Where you were that night')}
-    ${row('replay', '⚡', 'Every trip, fast', `${esc(P0(S.focus).name)}'s flights and drives, in order, on the map`)}</div>
-    <div class="row wrap small" style="gap:14px;margin-top:14px"><a href="#" data-click="lifeReplay">${at ? `Every trip with photos (you stopped at ${esc(at.name)})` : 'Every trip with photos, start to finish'}</a><a href="#" data-click="whereWasI">Night by night</a>${X().family.length > 1 ? '<a href="#" data-click="familyPaths">Family paths</a>' : ''}</div>`);
+  openSheet(n > 1 ? `Replay ${whoWords(ids)}` : 'Replay', () => `<div class="list">
+    ${row('pickShow', '🎬', 'Trips, with photos', `${names}: ${words}. Play one, or pick a few for tonight`)}
+    ${n > 1 ? row('replayWho', '👣', mapOpts.apart ? 'All their trips, on one map' : 'Their trips together, on one map', `${names} moving as names on the map, in order`) : row('replay', '⚡', 'Every trip, fast', `${names}'s flights and drives, in order, on the map`)}
+    ${X().family.length > 1 ? row('familyReplay', '👨‍👩‍👧', 'The whole family', 'Everyone moving on one map, year by year') : ''}
+    ${row('onDate', '📅', 'Pick a date', X().family.length > 1 ? 'Where everyone was that night' : 'Where you were that night')}</div>
+    <div class="row wrap small" style="gap:14px;margin-top:14px"><a href="#" data-click="lifeReplay">${at ? `Every trip with photos (you stopped at ${esc(at.name)})` : `All of ${esc(firstName(viewId()))}'s trips with photos, start to finish`}</a><a href="#" data-click="whereWasI">${esc(firstName(viewId()))} night by night</a></div>`);
 }
 // Tonight's show: filter by who was there and when, tick some trips, and they play back to back, oldest first
-const showOpts = { who: '', also: '', year: '', photos: true, picked: new Set() };
+const showOpts = { anyone: false, year: '', photos: true, picked: new Set() };
 function pickShow() {
   const o = showOpts, all = playable(X().sideTrips); if (!all.length) return toast('Add some trips with dates to replay.', true);
-  const people = X().family, was = (x, id) => !id || tripPeople(x.t.id).includes(id);
+  const on = () => o.anyone ? [] : whoOn();
   if (!all.some(x => x.photos)) o.photos = false;
-  const shown = () => all.filter(x => was(x, o.who) && was(x, o.also) && (!o.year || x.d0.slice(0, 4) === o.year) && (!o.photos || x.photos)).reverse();
+  const shown = () => tripsFor(all, on(), (x, id) => wasOn(x.t, id)).filter(x => (!o.year || x.d0.slice(0, 4) === o.year) && (!o.photos || x.photos)).reverse();
+  const said = n => `${n ? fmt(n) : 'No'} trip${n === 1 ? '' : 's'}${o.photos ? ' with photos' : ''}${on().length ? ` ${esc(whoWords(on()))} ${['', 'was on', 'were both on'][on().length] || 'were all on'}` : ''}`;
   const sel = (k, first, opts) => `<select data-show-opt="${k}" aria-label="${esc(first)}"><option value="">${esc(first)}</option>${opts.map(([v, t]) => `<option value="${esc(v)}" ${o[k] === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   openSheet('Trips, with photos', () => {
     const list = shown(), n = o.picked.size, every = list.length && list.every(x => o.picked.has(x.t.id));
-    return `<div class="show-filters">${people.length > 1 ? sel('who', "Anyone's trips", people.map(p => [p.id, `With ${p.name}`])) + sel('also', 'and anyone', people.filter(p => p.id !== o.who).map(p => [p.id, `and ${p.name}`])) : ''}${sel('year', 'Any year', uniq(all.map(x => x.d0.slice(0, 4))).sort().reverse().map(y => [y, y]))}
+    return `${X().family.length > 1 ? `<div class="who-chips"><button type="button" class="who-chip" data-anyone aria-pressed="${o.anyone}">Anyone</button>${whoChips(on())}</div>` : ''}<div class="show-filters">${sel('year', 'Any year', uniq(all.map(x => x.d0.slice(0, 4))).sort().reverse().map(y => [y, y]))}
       <label class="check"><input type="checkbox" data-show-opt="photos" ${o.photos ? 'checked' : ''}> Only trips with photos</label></div>
-    <div class="row between small muted" style="margin:8px 0 2px"><span>${list.length} trip${list.length === 1 ? '' : 's'}</span>${list.length ? `<a href="#" data-click="showAll">${every ? 'Untick these' : 'Tick all of these'}</a>` : ''}</div>
+    <div class="row between small muted" style="margin:8px 0 2px"><span>${said(list.length)}</span>${list.length ? `<a href="#" data-click="showAll">${every ? 'Untick these' : 'Tick all of these'}</a>` : ''}</div>
     <div class="card list show-list">${list.map(x => `<div class="item"><label class="grow show-row"><input type="checkbox" data-show-trip="${esc(x.t.id)}" ${o.picked.has(x.t.id) ? 'checked' : ''}><span class="grow"><span class="t">${esc(x.t.name)}</span><br><span class="s">${niceDate(x.d0)}${x.photos ? ` · 📷 ${x.photos}` : ' · no photos'}</span></span></label><button class="btn small ghost" data-click="flyover" data-arg="${esc(x.t.id)}" title="Play just this trip">▶ Play</button></div>`).join('') || `<div class="empty">No trips match.${o.photos ? ' Try including trips without photos.' : ''}</div>`}</div>
     <div class="show-go"><button class="btn gold" data-click="playShow" ${n ? '' : 'disabled'}>${n ? `▶ Play ${n} trip${n === 1 ? '' : 's'} back to back` : 'Tick trips to play them back to back'}</button>${n ? '<button class="btn ghost" data-click="clearShow">Clear</button>' : ''}</div>`;
   }, body => {
     const again = () => { const c = $('#sheet .sheet-card'), y = c.scrollTop; showSheet(); c.scrollTop = y; };
     body.onchange = e => {
       const k = e.target.dataset.showOpt, id = e.target.dataset.showTrip;
-      if (k) { o[k] = k === 'photos' ? e.target.checked : e.target.value; if (o.also === o.who) o.also = ''; again(); }
+      if (k) { o[k] = k === 'photos' ? e.target.checked : e.target.value; again(); }
       if (id) { e.target.checked ? o.picked.add(id) : o.picked.delete(id); again(); }
     };
+    body.querySelectorAll('[data-who-set]').forEach(b => b.onclick = () => { o.anyone = false; setWho(b.dataset.whoSet.split(',')); again(); });
+    body.querySelectorAll('[data-who-more]').forEach(b => b.onclick = () => { whoMore = !whoMore; again(); });
+    body.querySelectorAll('[data-anyone]').forEach(b => b.onclick = () => { o.anyone = !o.anyone; again(); });
+    // tapping a name while "Anyone" is on starts from just that person
+    body.querySelectorAll('[data-who]').forEach(b => b.onclick = () => { if (o.anyone) { o.anyone = false; setWho([b.dataset.who]); } else if (!toggleWho(b.dataset.who)) o.anyone = true; again(); });
     showAll = () => { const l = shown(), every = l.every(x => o.picked.has(x.t.id)); l.forEach(x => every ? o.picked.delete(x.t.id) : o.picked.add(x.t.id)); again(); };
     clearShow = () => { o.picked.clear(); again(); };
   });
@@ -3100,31 +3108,100 @@ function startOnDate(d) {
   show(d || onDateLast || S.today);
 }
 
+// ------------------------------------------------------------------ WHO'S ON THE MAP
+// Tap names on and off. One person shows their trips, more show the trips they were all on. It starts as whoever
+// you're viewing, and "Trips, with photos" uses the same names. Turning people on here doesn't change the other pages.
+let who = new Set(), whoFor = null, whoMore = false;
+// first names, or the whole name where two people share a first name
+const firstName = id => { const first = p => String(p.name || '').split(' ')[0], f = first(P0(id)); return D().people.some(p => p.id !== id && p.kind !== 'group' && first(p) === f) ? P0(id).name : f; };
+const whoWords = ids => nameList(ids.map(firstName));
+const resetWho = () => { who = new Set([S.focus]); whoFor = S.focus; };
+function whoOn() {
+  if (whoFor !== S.focus) resetWho();                            // someone else is being viewed now
+  const ids = [...who].filter(id => X().person[id] && X().seen(id)); if (!ids.length) { resetWho(); return [S.focus]; }
+  return ids.sort((a, b) => (b === S.focus) - (a === S.focus));
+}
+const viewId = () => UI.page === 'map' ? whoOn()[0] : S.focus;   // for what only makes sense for one person
+const wasOn = (t, id) => person(id).mine(t.id) || tripWho(t.id).includes(id);
+const tripsOf = (ids, apart) => tripsFor(D().trips, ids, wasOn, apart);
+function setWho(ids) { whoOn(); who = new Set(ids); mapOpts.trip = ''; if (UI.page === 'map' && !replayState) renderMap(true); }
+// false when that was the last one on (somebody always stays)
+function toggleWho(id) { const on = new Set(whoOn()); if (on.has(id)) { if (on.size === 1) return false; on.delete(id); } else on.add(id); setWho([...on]); return true; }
+// you first, then family by household. Behind "More": family groups, which turn on everyone in them, and everyone
+// else who has been along, most trips first
+function whoChips(on) {
+  const fam = X().family.map(p => p.id).sort((a, b) => (b === S.focus) - (a === S.focus));
+  const rest = D().people.filter(p => p.kind !== 'group' && !fam.includes(p.id) && X().seen(p.id)).map(p => ({ id: p.id, n: person(p.id).trips.length })).filter(x => x.n).sort((a, b) => b.n - a.n).map(x => x.id);
+  const chip = id => `<button type="button" class="who-chip" data-who="${esc(id)}" aria-pressed="${on.includes(id)}" style="--c:${personColor(P0(id))}">${avatar(id, 24)}${esc(firstName(id))}</button>`;
+  const groups = D().people.filter(p => p.kind === 'group').map(p => ({ p, m: membersAt(p.id, S.today).filter(m => X().seen(m)) })).filter(g => g.m.length > 1);
+  const set = g => `<button type="button" class="who-chip" data-who-set="${esc(g.m.join(','))}" aria-pressed="${g.m.length === on.length && g.m.every(m => on.includes(m))}" title="${esc(g.m.map(firstName).join(', '))}">👥 ${esc(g.p.name)}</button>`;
+  return fam.map(chip).join('') + (whoMore ? groups.map(set).join('') : '') + rest.filter(id => whoMore || on.includes(id)).map(chip).join('') + (rest.length + groups.length ? `<button type="button" class="who-chip" data-who-more>${whoMore ? 'Fewer' : 'More…'}</button>` : '');
+}
+// everything the map draws, for whoever is on
+function mapView() {
+  const ids = whoOn(), Ps = ids.map(person), many = ids.length > 1, apart = many && mapOpts.apart;
+  if (!many) return { ids, many, apart, trips: Ps[0].trips, legs: Ps[0].legs, nights: Ps[0].nights, homes: Ps[0].homes, visited: Ps[0].visited, airportOnly: Ps[0].airportOnly, has: Ps[0].mine };
+  const trips = tripsOf(ids, apart), on = new Set(trips.map(t => t.id)), seen = new Set();
+  const legs = uniq(Ps.flatMap(P => P.legs)).filter(l => apart || on.has(l.trip_id));
+  // a night somewhere counts once, however many of them were there
+  const nights = Ps.flatMap(P => P.nights).filter(n => { const k = n.d + '|' + n.place; if (seen.has(k) || (!apart && !on.has(n.trip))) return false; seen.add(k); return true; });
+  const visited = uniq(nights.map(n => n.country).filter(Boolean).concat(legs.flatMap(groundCountries)));
+  return { ids, many, apart, trips, legs, nights, homes: apart ? Ps.flatMap(P => P.homes) : [], visited, airportOnly: uniq(Ps.flatMap(P => P.airportOnly)).filter(c => apart && !visited.includes(c)), has: id => on.has(id) };
+}
+// their mountains: the ones they all climbed, or with everyone's trips, any of them
+function summitsFor(V) {
+  const all = V.ids.map(summits), pick = k => V.many && !V.apart ? all[0][k].filter(x => all.every(s => s[k].includes(x))) : uniq(all.flatMap(s => s[k]));
+  return { climbed: pick('climbed'), planned: pick('planned'), want: pick('want') };
+}
+const mapInYear = d => mapOpts.year === 'All' || String(d || '').slice(0, 4) === mapOpts.year;
+// the bar along the bottom of the map: whose trips these are, Replay, and the names to tap
+let whoFolded = localStorage.getItem('whoFolded') === '1';
+function renderWhoBar() {
+  const bar = $('#mapWho'), V = mapView(), row = bar.querySelector('.who-chips'), at = row ? row.scrollLeft : 0;
+  if (X().family.length < 2) { bar.className = 'hidden'; return; }
+  const n = V.trips.filter(t => mapInYear(t.start_date) || mapInYear(t.end_date)).length;
+  bar.className = 'map-who' + (whoFolded ? ' folded' : '');
+  bar.innerHTML = `<div class="row"><div class="grow"><b>${esc(whoWords(V.ids))}</b><span>${countWords(n, V.ids.length, V.apart)}${mapOpts.year === 'All' ? '' : ` in ${esc(mapOpts.year)}`}</span></div>
+      <button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="icon small" data-fold title="Show or hide the names" aria-label="Show or hide the names">${whoFolded ? '▴' : '▾'}</button></div>
+    ${V.many ? `<div class="seg">${[['', 'Together'], ['1', "Everyone's trips"]].map(([v, l]) => `<button class="${V.apart === !!v ? 'on' : ''}" data-apart="${v}">${l}</button>`).join('')}</div>` : ''}
+    <div class="who-chips">${whoChips(V.ids)}</div>`;
+  if (row) bar.querySelector('.who-chips').scrollLeft = at;
+  bar.querySelectorAll('[data-who]').forEach(b => b.onclick = () => { if (!toggleWho(b.dataset.who)) toast('Turn someone else on first.'); });
+  bar.querySelectorAll('[data-who-set]').forEach(b => b.onclick = () => setWho(b.dataset.whoSet.split(',')));
+  bar.querySelectorAll('[data-who-more]').forEach(b => b.onclick = () => { whoMore = !whoMore; renderWhoBar(); });
+  bar.querySelectorAll('[data-apart]').forEach(b => b.onclick = () => { mapOpts.apart = !!b.dataset.apart; mapOpts.trip = ''; renderMap(true); });
+  bar.querySelector('[data-fold]').onclick = () => { whoFolded = !whoFolded; localStorage.setItem('whoFolded', whoFolded ? '1' : '0'); renderWhoBar(); };
+  hydrateImages(bar);
+}
+// replay the people who are on: only their trips together, or everything each of them did
+function replayWho() { const ids = whoOn(); startGroupReplay(ids, mapOpts.apart ? null : new Set(tripsOf(ids).map(t => t.id))); }
+
 // ------------------------------------------------------------------ MAP
-const mapOpts = { photos: false, photoApprox: true, photoSat: true, photoYear: 'All', slept: true, routes: true, summits: true, peaksLeft: false, countries: false, states: false, year: 'All', trip: '', panelOpen: innerWidth > 640 };
-function renderMap() {
-  const panel = $('#mapPanel'), P = F();
-  if (mapOpts.photos) { mapInit(); renderPhotoPanel(); setTimeout(() => map.invalidateSize(), 60); drawMap(); return; }
-  const years = uniq(P.nights.map(n => n.d.slice(0, 4))).sort().reverse();
+const mapOpts = { apart: false, photos: false, photoApprox: true, photoSat: true, photoYear: 'All', slept: true, routes: true, summits: true, peaksLeft: false, countries: false, states: false, year: 'All', trip: '', panelOpen: innerWidth > 640 };
+function renderMap(fit) {
+  renderWhoBar();
+  const panel = $('#mapPanel'), V = mapView();
+  if (mapOpts.photos) { mapInit(); renderPhotoPanel(); setTimeout(() => map.invalidateSize(), 60); drawMap(fit); return; }
+  const years = uniq(V.nights.map(n => n.d.slice(0, 4))).sort().reverse();
   panel.className = 'map-panel' + (mapOpts.panelOpen ? '' : ' min');
   panel.innerHTML = `<div class="row between">${mapModeSeg()}<button class="icon small" data-click="mapPanel">${mapOpts.panelOpen ? '–' : '☰'}</button></div><div class="body">
-    <button class="btn small gold" style="width:100%;margin:6px 0" data-click="replayMenu">▶ Replay</button>
-    <label><input type="checkbox" data-map="slept" ${mapOpts.slept ? 'checked' : ''}> Where I slept</label>
+    ${X().family.length < 2 ? '<button class="btn small gold" style="width:100%;margin:6px 0" data-click="replayMenu">▶ Replay</button>' : ''}
+    ${V.apart ? '' : `<label><input type="checkbox" data-map="slept" ${mapOpts.slept ? 'checked' : ''}> Where ${V.many ? 'they' : S.me && V.ids[0] === S.me.id ? 'I' : esc(firstName(V.ids[0]))} slept</label>`}
     <label><input type="checkbox" data-map="routes" ${mapOpts.routes ? 'checked' : ''}> Flights, drives and hikes</label>
     <label><input type="checkbox" data-map="summits" ${mapOpts.summits ? 'checked' : ''}> ⛰ Summits</label>
     <label><input type="checkbox" data-map="peaksLeft" ${mapOpts.peaksLeft ? 'checked' : ''}> Colorado 14ers to go</label>
     <label><input type="checkbox" data-map="countries" ${mapOpts.countries ? 'checked' : ''}> Countries by nights</label>
     <label><input type="checkbox" data-map="states" ${mapOpts.states ? 'checked' : ''}> US states</label>
     <select id="mapYear" style="margin-top:6px"><option value="All">All years</option>${years.map(y => `<option ${mapOpts.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select>
-    <select id="mapTrip" style="margin-top:6px"><option value="">All trips</option>${tripOptions(false).filter(([v]) => P.mine(v)).map(([v, l]) => `<option value="${esc(v)}" ${mapOpts.trip === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
+    <select id="mapTrip" style="margin-top:6px"><option value="">All trips</option>${tripOptions(false).filter(([v]) => V.has(v)).map(([v, l]) => `<option value="${esc(v)}" ${mapOpts.trip === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
   panel.querySelectorAll('[data-map]').forEach(cb => cb.onchange = () => { mapOpts[cb.dataset.map] = cb.checked; drawMap(); });
-  $('#mapYear').onchange = e => { mapOpts.year = e.target.value; drawMap(true); };
+  $('#mapYear').onchange = e => { mapOpts.year = e.target.value; renderWhoBar(); drawMap(true); };
   $('#mapTrip').onchange = e => { mapOpts.trip = e.target.value; drawMap(true); };
   mapInit();
   // the first time, fit everything to the screen (later visits keep where you left the map)
   const first = !mapFitPts;
   setTimeout(() => { map.invalidateSize(); if (first) refitMap(); }, 60);
-  drawMap(first);
+  drawMap(first || fit);
 }
 // the one Leaflet map on the Map page, and its base: street map, or satellite for the photo map
 function mapInit() {
@@ -3192,12 +3269,12 @@ async function drawMap(fit) {
   if (!map) return;
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
   if (mapOpts.photos) return drawPhotoMap(fit);
-  const P = F(), inY = d => mapOpts.year === 'All' || String(d || '').slice(0, 4) === mapOpts.year, inT = id => !mapOpts.trip || id === mapOpts.trip;
+  const P = mapView(), inY = mapInYear, inT = id => !mapOpts.trip || id === mapOpts.trip;
   const nights = P.nights.filter(n => inY(n.d) && (!mapOpts.trip || n.trip === mapOpts.trip));
   if (mapOpts.countries) {
     try {
       const topo = await cachedJson(CDN.world), counts = {}; nights.forEach(n => { if (n.country) counts[n.country] = (counts[n.country] || 0) + 1; });
-      const max = Math.max(1, ...Object.values(counts)), visited = new Set(P.visited), airport = new Set(P.airportOnly), wish = new Set(D().wishes.filter(w => w.person_id === S.focus).map(w => w.country));
+      const max = Math.max(1, ...Object.values(counts)), visited = new Set(P.visited), airport = new Set(P.airportOnly), wish = new Set(D().wishes.filter(w => !P.many && w.person_id === P.ids[0]).map(w => w.country));
       mapLayers.countries = L.geoJSON(topojson.feature(topo, topo.objects.countries), {
         style: f => { const n = ATLAS_ALIAS[f.properties.name] || f.properties.name, c = counts[n] || 0, w = wish.has(n) && !visited.has(n);
           return { weight: w ? 2 : .5, color: w ? '#c98a12' : '#8899aa', fillColor: w ? '#e3bb5b' : c ? '#1f4e79' : visited.has(n) ? '#6fa0d8' : airport.has(n) ? '#b9b2a3' : '#cccccc', fillOpacity: w ? .45 : c ? .25 + .6 * Math.sqrt(c / max) : visited.has(n) ? .35 : airport.has(n) ? .3 : .05 }; },
@@ -3211,16 +3288,17 @@ async function drawMap(fit) {
       mapLayers.states = L.geoJSON(topojson.feature(topo, topo.objects.states), { style: f => ({ weight: .7, color: '#7a8a8c', fillColor: counts[f.properties.name] ? '#1f4e79' : '#eb6834', fillOpacity: counts[f.properties.name] ? .45 : .12 }), onEachFeature: (f, l) => l.bindTooltip(`${esc(f.properties.name)}: ${counts[f.properties.name] ? fmt(counts[f.properties.name]) + ' nights' : 'not yet'}`) }).addTo(map);
     } catch (e) { toast('Could not load the states map', true); }
   }
-  if (mapOpts.routes) {
+  if (mapOpts.routes && P.apart) mapLayers.routes = drawApart(P.ids, l => inY(l.date) && inT(l.trip_id), n => inY(n.d) && inT(n.trip)).addTo(map);
+  else if (mapOpts.routes) {
     const g = L.featureGroup();
     P.legs.filter(l => inY(l.date) && inT(l.trip_id)).forEach(l => {
       const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
       legLine(l, a, b, legStyle(l, { weight: isFlight(l) ? 1.6 : 2.6, opacity: .7, dashArray: isFlight(l) ? '4 4' : undefined }))
-        .bindPopup(`<b>${esc(legName(l))}</b><br>${niceDate(l.date)} · ${fmt(l.miles)} mi<br>${esc((X().trip[l.trip_id] || {}).name || '')}<br>${(l.people || []).filter(p => p !== S.focus).map(p => esc(P0(p).name)).join(', ')}`).addTo(g);
+        .bindPopup(`<b>${esc(legName(l))}</b><br>${niceDate(l.date)} · ${fmt(l.miles)} mi<br>${esc((X().trip[l.trip_id] || {}).name || '')}<br>${(l.people || []).filter(p => P.many || p !== P.ids[0]).map(p => esc(P0(p).name)).join(', ')}`).addTo(g);
     });
     mapLayers.routes = g.addTo(map);
   }
-  if (mapOpts.slept) {
+  if (mapOpts.slept && !P.apart) {
     const counts = {}; nights.forEach(n => counts[n.place] = (counts[n.place] || 0) + 1);
     const g = L.featureGroup();
     Object.entries(counts).forEach(([p, n]) => {
@@ -3232,7 +3310,7 @@ async function drawMap(fit) {
     mapLayers.slept = g.addTo(map);
   }
   if (mapOpts.summits || mapOpts.peaksLeft) {
-    const g = L.featureGroup(), sm = summits(S.focus), done = new Set();
+    const g = L.featureGroup(), sm = summitsFor(P), done = new Set();
     if (mapOpts.summits) sm.climbed.concat(sm.planned, sm.want).filter(x => (!isDate(x.date) || inY(x.date)) && inT(x.trip_id)).forEach(x => {
       const ll = summitLL(x); if (!ll) return; const f = fourteenerOf(x); if (f && (x.status || 'Climbed') === 'Climbed') done.add(f.name);
       worldPin(c => summitMarker(x, c), ll).addTo(g);
@@ -3246,7 +3324,7 @@ async function drawMap(fit) {
 // ---- Photo map: only your photos, as little thumbnail pins (no trips, routes or timeline). A photo with GPS from
 // the camera sits where it was taken; one without sits on that night's stay, or its place, and is marked
 // approximate (dashed frame). Pins close together on screen join into one with a count; tap it to zoom in, or to
-// see them all when they share a spot. Tap a single photo to open it. Same "View as" and family side as the rest.
+// see them all when they share a spot. Tap a single photo to open it. Same people as the travel map.
 const mapModeSeg = () => `<div class="seg map-mode">${[[false, 'Travels'], [true, '📸 Photos']].map(([k, v]) => `<button class="${mapOpts.photos === k ? 'on' : ''}" data-click="mapMode" data-arg="${k ? 'photos' : 'travels'}">${v}</button>`).join('')}</div>`;
 function setMapBase(kind) {
   if (!map) return;
@@ -3267,8 +3345,8 @@ function photoSpot(p) {
 }
 // the photos the person being viewed can see: from their trips, ones they're tagged in, and (for yourself) loose ones
 function photoMapList() {
-  const P = F(), me = S.me && S.me.id === S.focus;
-  return D().photos.filter(p => P.mine(p.trip_id) || has(p, S.focus) || (!p.trip_id && !(p.people || []).length && me))
+  const V = mapView(), me = S.me && !V.many && S.me.id === V.ids[0], tagged = p => V.many && !V.apart ? V.ids.every(id => has(p, id)) : V.ids.some(id => has(p, id));
+  return D().photos.filter(p => V.has(p.trip_id) || tagged(p) || (!p.trip_id && !(p.people || []).length && me))
     .map(p => ({ p, at: photoSpot(p) })).filter(x => x.at)
     .sort((a, b) => String(b.p.taken_at || b.p.date || '').localeCompare(String(a.p.taken_at || a.p.date || '')));
 }
@@ -3281,7 +3359,7 @@ function renderPhotoPanel() {
     <label><input type="checkbox" data-pm="photoApprox" ${mapOpts.photoApprox ? 'checked' : ''}> Include approximate spots</label>
     <label><input type="checkbox" data-pm="photoSat" ${mapOpts.photoSat ? 'checked' : ''}> Satellite</label>
     <select id="photoYear" style="margin-top:6px"><option value="All">All years</option>${years.map(y => `<option ${mapOpts.photoYear === y ? 'selected' : ''}>${y}</option>`).join('')}</select>
-    ${unplaced > 0 ? `<p class="tiny muted" style="margin:8px 0 0">${fmt(unplaced)} other photo${unplaced === 1 ? ' isn\'t' : 's aren\'t'} shown: no spot, stay or place, or from trips ${esc(P0(S.focus).name)} wasn't on.</p>` : ''}</div>`;
+    ${unplaced > 0 ? `<p class="tiny muted" style="margin:8px 0 0">${fmt(unplaced)} other photo${unplaced === 1 ? ' isn\'t' : 's aren\'t'} shown: no spot, stay or place, or from other trips.</p>` : ''}</div>`;
   panel.querySelectorAll('[data-pm]').forEach(cb => cb.onchange = () => { mapOpts[cb.dataset.pm] = cb.checked; if (cb.dataset.pm === 'photoSat') setMapBase(cb.checked ? 'sat' : 'street'); else drawMap(true); });
   $('#photoYear').onchange = e => { mapOpts.photoYear = e.target.value; drawMap(true); };
 }
@@ -3333,7 +3411,7 @@ function startReplay() {
   leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(startReplay, 300); return; }
   stopReplay();
-  const P = F(), inY = d => mapOpts.year === 'All' || String(d || '').slice(0, 4) === mapOpts.year;
+  const P = person(viewId()), inY = d => mapOpts.year === 'All' || String(d || '').slice(0, 4) === mapOpts.year;
   const legs = orderLegs(P.legs.filter(l => isDate(l.date) && inY(l.date) && (!mapOpts.trip || l.trip_id === mapOpts.trip))).map(l => ({ l, e: legEnds(l) })).filter(x => x.e[0] && x.e[1]);
   if (!legs.length) return toast('Nothing to replay yet.', true);
   replayScreen();
@@ -3374,7 +3452,7 @@ function startWhereWasI() {
   leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(startWhereWasI, 300); return; }
   stopReplay();
-  const P = F(), nights = P.nights.filter(n => X().ll[n.place]);
+  const P = person(viewId()), nights = P.nights.filter(n => X().ll[n.place]);
   if (!nights.length) return toast('No nights logged yet.', true);
   replayScreen();
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
@@ -3437,9 +3515,6 @@ function startWhereWasI() {
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) play(true);
   mapLayers.replay = g;
 }
-// Family paths: everyone's flights and drives in their own color, with a star wherever two or more of
-// them slept in the same place on the same night (away from a shared home) or rode the same leg.
-const familyPicked = new Set();
 // the people chips can be folded away (▾ / ▴) so the bar is one short line over the map; remembered between visits
 let famFolded = localStorage.getItem('famFolded') === '1';
 function famFoldWire(bar) {
@@ -3449,72 +3524,46 @@ function famFoldWire(bar) {
     bar.classList.toggle('folded', famFolded); b.textContent = famFolded ? '▴' : '▾';
   });
 }
-function startFamilyPaths() {
-  leavePhotoMap();
-  if (UI.page !== 'map') { go('map'); setTimeout(startFamilyPaths, 300); return; }
-  stopReplay();
-  const people = D().people.filter(p => p.kind !== 'group' && X().seen(p.id)).map(p => ({ p, P: person(p.id) })).filter(x => x.P.legs.length || x.P.stays.length)
-    .sort((a, b) => (b.p.id === S.focus) - (a.p.id === S.focus) || b.P.legs.length - a.P.legs.length);
-  if (people.length < 2) return toast('Tag people on flights, drives or stays to see their paths here.', true);
-  if (!familyPicked.size) {
-    // start with you, your family profiles, and the three people you've traveled with most
-    const me = people.find(x => x.p.id === S.focus), shared = x => me ? me.P.legs.filter(l => has(l, x.p.id)).length : 0;
-    people.filter(x => x.p.id === S.focus || x.p.kind === 'family').forEach(x => familyPicked.add(x.p.id));
-    people.filter(x => !familyPicked.has(x.p.id)).sort((a, b) => shared(b) - shared(a)).slice(0, 3).forEach(x => familyPicked.add(x.p.id));
-  }
-  const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
-  const st = replayState = { stop: false };
-  const draw = () => {
-    if (st.stop) return;
-    Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
-    const on = people.filter(x => familyPicked.has(x.p.id)), g = L.featureGroup().addTo(map);
-    // wider lines first, so a leg two people shared shows as stacked stripes
-    on.forEach((x, k) => {
-      const col = personColor(x.p), w = 2 + (on.length - 1 - k) * 1.5;
-      x.P.legs.forEach(l => {
-        const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
-        legLine(l, a, b, { color: col, weight: w, opacity: .75 }).bindTooltip(`${esc(x.p.name)}: ${esc(legName(l))} · ${niceDate(l.date)}`).addTo(g);
-      });
+// Everyone's trips at once: each person's flights and drives in their own color, with a star wherever two or more of
+// them slept in the same place on the same night (away from a shared home) or rode the same leg.
+function drawApart(ids, legOk, nightOk) {
+  const on = ids.map(id => ({ p: P0(id), P: person(id) })), g = L.featureGroup();
+  // wider lines first, so a leg two people shared shows as stacked stripes
+  on.forEach((x, k) => {
+    const col = personColor(x.p), w = 2 + Math.min(on.length - 1 - k, 5) * 1.5;
+    x.P.legs.filter(legOk).forEach(l => {
+      const [a, b] = legEnds(l); if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return;
+      legLine(l, a, b, { color: col, weight: w, opacity: .75 }).bindTooltip(`${esc(x.p.name)}: ${esc(legName(l))} · ${niceDate(l.date)}`).addTo(g);
     });
-    // crossings: same place, same night, at least one of them away from home; runs of nights merge into one star
-    const byNight = {};
-    on.forEach(x => x.P.nights.forEach(n => { if (!n.transit) (byNight[n.d + '|' + n.place] = byNight[n.d + '|' + n.place] || []).push({ id: x.p.id, away: n.away }); }));
-    const runs = [];
-    Object.keys(byNight).sort().forEach(k => {
-      const who = byNight[k]; if (who.length < 2 || !who.some(w => w.away)) return;
-      const [d, place] = k.split('|'), ids = who.map(w => w.id).sort().join(',');
-      const last = runs.find(r => r.place === place && r.ids === ids && addDays(r.to, 1) === d);
-      if (last) { last.to = d; last.n++; } else runs.push({ place, ids, from: d, to: d, n: 1 });
-    });
-    // legs ridden together, one star per trip and group of people
-    const together = {};
-    on.forEach(x => x.P.legs.forEach(l => {
-      const ids = on.filter(y => has(l, y.p.id)).map(y => y.p.id).sort(); if (ids.length < 2) return;
-      const k = (l.trip_id || l.id) + '|' + ids.join(','), t = together[k] = together[k] || { ids: ids.join(','), legs: new Set(), trip: X().trip[l.trip_id] };
-      t.legs.add(l);
-    }));
-    Object.values(together).forEach(t => {
-      const legs = [...t.legs], ds = legs.map(l => l.date).filter(isDate).sort();
-      runs.push({ place: (t.trip && X().ll[t.trip.place] ? t.trip.place : legs[legs.length - 1].to_place), ids: t.ids, from: ds[0], to: ds[ds.length - 1], n: 0, together: `${t.trip ? esc(t.trip.name) : 'the road'} (${legs.length} flight${legs.length === 1 ? '' : 's'} and drives together)` });
-    });
-    runs.forEach(r => {
-      const ll = X().ll[r.place]; if (!ll) return;
-      const ids = r.ids.split(','), wg = whoGroups(ids, r.from), names = wg.groups.map(p => '👥 ' + esc(p.name)).concat(wg.rest.map(id => esc(P0(id).name))).join(' + ');
-      worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'cross-star', html: '★', iconSize: [18, 18] }), zIndexOffset: 500 })
-        .bindPopup(`<b>${names}</b><br>${r.together ? 'Traveled together: ' + r.together : esc(r.place)}<br>${r.from ? niceDate(r.from) : ''}${r.to && r.to !== r.from ? ' – ' + niceDate(r.to) : ''}${r.n ? ` · ${r.n} night${r.n === 1 ? '' : 's'}` : ''}`), ll).addTo(g);
-    });
-    mapLayers.family = g;
-    bar.innerHTML = `<div class="wwi-top"><div class="grow"><b>Family paths</b><div class="s">★ ${runs.length} time${runs.length === 1 ? '' : 's'} your paths crossed</div></div><button id="fpPlay" title="Replay these people together">▶ Replay</button><button class="fam-fold" title="Show or hide the people">${famFolded ? '▴' : '▾'}</button><button id="fpStop">■</button></div>
-      <div class="fam-chips"><button class="fam-chip quick" data-fq="family" style="--c:var(--gold)">Whole family</button><button class="fam-chip quick" data-fq="none" style="--c:var(--muted)">Clear</button>${D().people.filter(p => p.kind === 'group' && membersOf(p.id).length >= 2).map(p => `<button class="fam-chip quick" data-fg="${esc(p.id)}" style="--c:var(--gold)" title="${esc(membersOf(p.id).map(m => P0(m).name).join(', '))}">👥 ${esc(p.name)}</button>`).join('')}${people.map(x => `<button class="fam-chip ${familyPicked.has(x.p.id) ? 'on' : ''}" data-fp="${esc(x.p.id)}" style="--c:${personColor(x.p)}">${esc(x.p.name)}</button>`).join('')}</div>`;
-    bar.querySelectorAll('[data-fp]').forEach(btn => btn.onclick = () => { const id = btn.dataset.fp; familyPicked.has(id) ? familyPicked.delete(id) : familyPicked.add(id); draw(); });
-    bar.querySelectorAll('[data-fq]').forEach(btn => btn.onclick = () => { familyPicked.clear(); if (btn.dataset.fq === 'family') people.filter(x => x.p.kind === 'family').forEach(x => familyPicked.add(x.p.id)); draw(); });
-    bar.querySelectorAll('[data-fg]').forEach(btn => btn.onclick = () => { familyPicked.clear(); membersOf(btn.dataset.fg).forEach(m => familyPicked.add(m)); draw(); });
-    $('#fpPlay').onclick = () => { const ids = people.filter(x => familyPicked.has(x.p.id)).map(x => x.p.id); if (!ids.length) return toast('Tick someone to replay.', true); startGroupReplay(ids); };
-    $('#fpStop').onclick = () => { stopReplay(); drawMap(); };
-    famFoldWire(bar);
-    fitWorld(layerPts(g, [], true), {}, layerPts(g));
-  };
-  draw();
+  });
+  // crossings: same place, same night, at least one of them away from home; runs of nights merge into one star
+  const byNight = {};
+  on.forEach(x => x.P.nights.filter(nightOk).forEach(n => { if (!n.transit) (byNight[n.d + '|' + n.place] = byNight[n.d + '|' + n.place] || []).push({ id: x.p.id, away: n.away }); }));
+  const runs = [];
+  Object.keys(byNight).sort().forEach(k => {
+    const who = byNight[k]; if (who.length < 2 || !who.some(w => w.away)) return;
+    const [d, place] = k.split('|'), ids = who.map(w => w.id).sort().join(',');
+    const last = runs.find(r => r.place === place && r.ids === ids && addDays(r.to, 1) === d);
+    if (last) { last.to = d; last.n++; } else runs.push({ place, ids, from: d, to: d, n: 1 });
+  });
+  // legs ridden together, one star per trip and group of people
+  const together = {};
+  on.forEach(x => x.P.legs.filter(legOk).forEach(l => {
+    const ids = on.filter(y => has(l, y.p.id)).map(y => y.p.id).sort(); if (ids.length < 2) return;
+    const k = (l.trip_id || l.id) + '|' + ids.join(','), t = together[k] = together[k] || { ids: ids.join(','), legs: new Set(), trip: X().trip[l.trip_id] };
+    t.legs.add(l);
+  }));
+  Object.values(together).forEach(t => {
+    const legs = [...t.legs], ds = legs.map(l => l.date).filter(isDate).sort();
+    runs.push({ place: (t.trip && X().ll[t.trip.place] ? t.trip.place : legs[legs.length - 1].to_place), ids: t.ids, from: ds[0], to: ds[ds.length - 1], n: 0, together: `${t.trip ? esc(t.trip.name) : 'the road'} (${legs.length} flight${legs.length === 1 ? '' : 's'} and drives together)` });
+  });
+  runs.forEach(r => {
+    const ll = X().ll[r.place]; if (!ll) return;
+    const ids = r.ids.split(','), wg = whoGroups(ids, r.from), names = wg.groups.map(p => '👥 ' + esc(p.name)).concat(wg.rest.map(id => esc(P0(id).name))).join(' + ');
+    worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'cross-star', html: '★', iconSize: [18, 18] }), zIndexOffset: 500 })
+      .bindPopup(`<b>${names}</b><br>${r.together ? 'Traveled together: ' + r.together : esc(r.place)}<br>${r.from ? niceDate(r.from) : ''}${r.to && r.to !== r.from ? ' – ' + niceDate(r.to) : ''}${r.n ? ` · ${r.n} night${r.n === 1 ? '' : 's'}` : ''}`), ll).addTo(g);
+  });
+  return g;
 }
 // Replay several people at once: one timeline across all their trips, a colored dot for each person.
 // People who are in the same place, or on the same flight or drive, share one marker. Long quiet
@@ -3569,17 +3618,17 @@ function pillMaker() {
   const dotIcon = (who, emoji, d) => L.divIcon({ className: 'grp-mark' + (emoji ? ' moving' : ''), iconSize: null, html: `<i class="grp-stem"></i><span class="grp-pill${whoGroups(who, d).groups.length ? ' whole' : ''}"${ring(who, d) ? ` style="--ring:${ring(who, d)}"` : ''}>${emoji ? `<i>${emoji}</i>` : ''}${who.slice(0, 8).map(id => `<b style="background:${col(id)}" title="${esc(P0(id).name)}"></b>`).join('')}<em>${label(who, d)}</em></span>` });
   return { col, label, dotIcon };
 }
-function startGroupReplay(ids) {
+function startGroupReplay(ids, only) {      // only: a set of trip ids, or nothing for all their trips
   leavePhotoMap();
-  if (UI.page !== 'map') { go('map'); setTimeout(() => startGroupReplay(ids), 300); return; }
+  if (UI.page !== 'map') { go('map'); setTimeout(() => startGroupReplay(ids, only), 300); return; }
   stopReplay();
   ids = ids.filter(id => X().person[id]);
   const seenLeg = new Set(), legs = [];
   const inY = d => mapOpts.year === 'All' || String(d).slice(0, 4) === mapOpts.year;
-  ids.forEach(id => person(id).legs.forEach(l => { if (seenLeg.has(l.id) || !isDate(l.date) || !inY(l.date)) return; const e = legEnds(l); if (!e[0] || !e[1]) return; seenLeg.add(l.id); legs.push({ l, e, who: ids.filter(p => has(l, p)) }); }));
+  ids.forEach(id => person(id).legs.forEach(l => { if (seenLeg.has(l.id) || !isDate(l.date) || !inY(l.date) || (only && !only.has(l.trip_id))) return; const e = legEnds(l); if (!e[0] || !e[1]) return; seenLeg.add(l.id); legs.push({ l, e, who: ids.filter(p => has(l, p)) }); }));
   const order = new Map(orderLegs(legs.map(x => x.l)).map((l, i) => [l.id, i]));
   legs.sort((a, b) => order.get(a.l.id) - order.get(b.l.id));
-  if (!legs.length) return toast('None of these people have dated flights or drives yet.', true);
+  if (!legs.length) return toast(only ? 'No dated trips together to replay yet.' : 'None of these people have dated flights or drives yet.', true);
   replayScreen();
   // a step is one day: everyone who traveled that day moves at once, in leg order for anyone with several legs
   const steps = []; legs.forEach(x => { const last = steps[steps.length - 1]; if (last && last.d === x.l.date && !last.legs.some(y => y.who.some(p => x.who.includes(p)))) last.legs.push(x); else steps.push({ d: x.l.date, legs: [x] }); });
@@ -3589,13 +3638,12 @@ function startGroupReplay(ids) {
   const where = {}, { col, label, dotIcon } = pillMaker();
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi');
   bar.innerHTML = `<div class="wwi-top"><div class="grow"><b id="gpDate">—</b><div class="s" id="gpSub"></div></div><div class="wwi-stat"><b id="gpMiles">0</b><div class="s">miles</div></div>
-    <button id="gpSpeed">1×</button><button id="gpBack" title="Back to family paths">↩</button><button class="fam-fold" title="Show or hide the people">${famFolded ? '▴' : '▾'}</button><button id="gpStop">■</button></div>
+    <button id="gpSpeed">1×</button><button class="fam-fold" title="Show or hide the people">${famFolded ? '▴' : '▾'}</button><button id="gpStop">■</button></div>
     <div class="fam-chips">${ids.map(id => `<span class="fam-chip on" style="--c:${col(id)}">${esc(P0(id).name)}</span>`).join('')}</div>`;
   const st = replayState = { stop: false, speed: 1, miles: 0, pills: true };
   const SPEEDS = [1, 4, 16, .5];
   $('#gpSpeed').onclick = () => { st.speed = SPEEDS[(SPEEDS.indexOf(st.speed) + 1) % SPEEDS.length]; $('#gpSpeed').textContent = (st.speed === .5 ? '½' : st.speed) + '×'; };
   $('#gpStop').onclick = () => { stopReplay(); drawMap(); };
-  $('#gpBack').onclick = () => startFamilyPaths();
   famFoldWire(bar);
   // everyone starts at home, or with no home saved, where their first flight or drive leaves from, so their label is there from the start
   const day0 = steps[0].d, homeBy = (id, d) => homesLived(id).filter(h => h.from_date <= d && X().ll[h.place]).pop(), atHome = (h, since) => ({ ll: X().ll[h.place], key: h.place, since });
@@ -4241,10 +4289,10 @@ const ACTIONS = {
   addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current && mayTrip(F().current.id) ? F().current.id : null), people: [] }).then(refresh)),
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
-  mapTrip: a => { closeAll(); mapOpts.photos = false; mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
+  mapTrip: a => { closeAll(); mapOpts.photos = false; resetWho(); if (!wasOn(X().trip[a], S.focus) && tripWho(a).length) who = new Set([tripWho(a)[0]]); mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
   replayMenu: () => { if (sheetStack.length) closeAll(); replayMenu(); }, pickShow: () => pickShow(), showAll: () => showAll(), clearShow: () => clearShow(), playShow: () => playShow(),
-  onDate: () => { closeAll(); startOnDate(); }, familyReplay: () => { closeAll(); startGroupReplay(familyPicked.size ? [...familyPicked] : X().family.map(p => p.id)); },
-  replay: () => { closeAll(); startReplay(); }, lifeReplay: () => { closeAll(); lifeReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, familyPaths: () => { closeAll(); startFamilyPaths(); }, flyover: a => playTrip(a), playNow: a => { closeAll(); flyover(a); }, fixCheck: a => fixCheck(a), wrapped: a => wrapped(a || S.today.slice(0, 4)),
+  onDate: () => { closeAll(); startOnDate(); }, familyReplay: () => { closeAll(); startGroupReplay(X().family.map(p => p.id)); }, replayWho: () => { closeAll(); replayWho(); },
+  replay: () => { closeAll(); startReplay(); }, lifeReplay: () => { closeAll(); lifeReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, flyover: a => playTrip(a), playNow: a => { closeAll(); flyover(a); }, fixCheck: a => fixCheck(a), wrapped: a => wrapped(a || S.today.slice(0, 4)),
   deleteTrip: a => { if ((X().legsByTrip.get(a) || []).length || (X().staysByTrip.get(a) || []).length) return toast('Delete or move its flights, drives and stays first.', true); confirmDel('trips', a, 'this trip').then(() => closeAll()); },
   mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
   wantSummit: a => summitForm({ prefill: { peak: a, status: 'Want to climb', date: null } }),

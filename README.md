@@ -78,6 +78,7 @@ A household's trips are the ones somebody in it was on. Deleting a whole trip ne
 - Where you slept, sized by nights.
 - Flights as great-circle arcs and drives as lines.
 - Countries shaded by nights, US states, and your bucket list in gold.
+- **Names along the bottom** to turn people on and off. One name shows that person's trips, more show the trips they were all on, and *Everyone's trips* gives each person their own color. Replay plays the same people.
 - **Replay**, which draws every flight and drive in order with a running mile counter at 1×, 4× or 16×.
 
 **Trips**
