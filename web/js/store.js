@@ -101,7 +101,7 @@ export async function load() {
   Object.keys(OPTIONAL).forEach(t => S.D[t] = S.D[t] || []);
   derive();
 }
-function needTable(t) { if ((S.missing || []).includes(t)) throw new Error(`Run update ${OPTIONAL[t]} in Supabase first (SQL Editor), then reload the app.`); }
+function needTable(t) { if ((S.missing || []).includes(t)) throw new Error(!isAdmin() ? "This part isn't ready yet." : `Run update ${OPTIONAL[t]} in Supabase first (SQL Editor), then reload the app.`); }
 export async function save(table, row) {
   needTable(table);
   const before = tripsOf(table, [row]);
@@ -496,14 +496,6 @@ export function companions(pid) {
   return Object.values(m).filter(c => S.X.person[c.id]).map(c => Object.assign(c, { trips: c.trips.size })).sort((a, b) => b.miles - a.miles);
 }
 
-// Schengen 90/180: a day counts if that night or the night before was in a Schengen country
-import { SCHENGEN } from './util.js';
-export function schengenUsed(P, asOf, extra) {
-  const c = {}; P.nights.forEach(n => c[n.d] = n.country); (extra || []).forEach(n => c[n.d] = n.country);
-  let used = 0;
-  for (let d = addDays(asOf, -179); d <= asOf; d = addDays(d, 1)) if (SCHENGEN.includes(c[d]) || SCHENGEN.includes(c[addDays(d, -1)])) used++;
-  return used;
-}
 // Hikes: a trip of type Hike, or one with a hike leg or a summit on it
 export const isHikeTrip = t => !!t && (t.trip_type === 'Hike' || (S.X.legsByTrip.get(t.id) || []).some(l => l.mode === 'Hike') || (S.X.summitsByTrip.get(t.id) || []).length > 0);
 // someone's summits: climbed ones (newest first), planned ones, and the wish list

@@ -1,8 +1,5 @@
 // Small helpers shared by every page.
 export const EARTH = 24901, MOON = 238900, LIGHT_MPS = 186282;
-export const SCHENGEN = ['Austria','Belgium','Bulgaria','Croatia','Czechia','Denmark','Estonia','Finland','France','Germany','Greece',
-  'Hungary','Iceland','Italy','Latvia','Liechtenstein','Lithuania','Luxembourg','Malta','Netherlands','Norway','Poland',
-  'Portugal','Romania','Slovakia','Slovenia','Spain','Sweden','Switzerland'];
 export const CONTINENTS = ['North America','South America','Europe','Africa','Asia','Oceania','Antarctica'];
 export const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 export const TRIP_TYPES = ['Missions', 'Family', 'Work', 'Fun', 'Hike', 'Other'];

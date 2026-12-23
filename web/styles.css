@@ -425,11 +425,13 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 .hop-row .rm { justify-self: start; }
 
 /* ☰ menu: big group headings with a jump row at the top */
-.menu-jump { margin: 2px 0 4px; }
-.menu-group { margin: 30px 0 4px; padding-top: 10px; border-top: 2px solid var(--line); }
-.menu-jump + .menu-group { margin-top: 8px; border-top: 0; padding-top: 0; }
-.menu-group h2 { margin: 0; }
-.menu-group + .section { margin-top: 10px; }
+.facts { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 12px; } .facts .card { margin: 0; padding: 18px; }
+.facts b { display: block; font: 700 34px/1.1 var(--mono); } .facts .t { font-size: 17px; font-weight: 600; margin-top: 6px; } .facts .s { font-size: 14px; color: var(--muted); overflow-wrap: anywhere; } .facts .chip { margin-top: 8px; }
+@media (max-width: 600px) { .facts { grid-template-columns: 1fr 1fr; gap: 10px; } .facts .card { padding: 12px; } .facts b { font-size: 23px; } .facts .t { font-size: 14px; } .facts .s { font-size: 12px; } }
+.pop { position: relative; } .pop > summary { list-style: none; display: inline-flex; } .pop > summary::-webkit-details-marker { display: none; }
+.pop > .card { position: absolute; top: calc(100% + 6px); left: 0; z-index: 500; min-width: 210px; margin: 0; padding: 4px 12px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.pop:last-child > .card { left: auto; right: 0; } .pop .icon { width: 24px; flex: none; text-align: center; }
+.pop .item { width: 100%; background: none; border: 0; border-bottom: 1px dashed var(--line); font: inherit; color: inherit; text-align: left; cursor: pointer; } .pop .item:last-child { border-bottom: 0; }
 .route .td-block { border: 1.5px solid var(--line); border-left: 4px solid #2a78d6; border-radius: 10px; padding: 4px 10px 4px 6px; margin: 8px 0; background: rgba(42, 120, 214, .05); }
 .route .td-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; padding: 4px 2px 6px 4px; border-bottom: 1px dashed var(--line); margin-bottom: 2px; color: #2a78d6; }
 .route .td-head .s { color: var(--muted); font-size: 12px; }

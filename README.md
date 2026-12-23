@@ -71,7 +71,6 @@ Mark someone as family only if they should see everything. Companions and teams 
 - Where you slept, sized by nights.
 - Flights as great-circle arcs and drives as lines.
 - Countries shaded by nights, US states, and your bucket list in gold.
-- Each Google Earth folder as its own layer.
 - **Replay**, which draws every flight and drive in order with a running mile counter at 1×, 4× or 16×.
 
 **Trips**
@@ -115,17 +114,13 @@ Mark someone as family only if they should see everything. Companions and teams 
 - Pick a year to get **Wrapped**: tap through miles, nights away, new countries, top places, longest flight, your travel crew, a story and photos.
 
 **☰ menu (top right)**
-- Planned trips.
-- Passport and visa expiry warnings.
-- A Schengen 90/180 calculator with a what-if for future trips.
-- "Fill in the gaps", which lists estimated dates, missing miles, people with no photo and unmatched Google Earth pins.
-- Packing lists.
-- Add more Google Earth files.
-- Import old AppSheet photos: pick the files from the `Trips_Images` and `Legs_Images` folders, and they're matched by file name.
-- Download a backup.
+- **People and groups**: add or edit anyone, put people in a family, and name the two sides.
+- **Things to fix**: estimated dates, missing miles, trips that don't quite connect, unfinished profiles and places without an exact spot.
+- **Backups**: download your data and photos, restore a backup, or import old AppSheet photos (matched by file name).
+- **Account**: password and sign out.
 
 ## Things to know
-- **Emails are gone.** The Apps Script version planned automatic emails. This version shows passport warnings on the home page instead, and Wrapped replaces the yearly recap email. Emails can come back later with a small Supabase function.
+- **Emails are gone.** The Apps Script version planned automatic emails. Wrapped replaces the yearly recap email. Emails can come back later with a small Supabase function.
 - **Stays can't overlap.** A person can only sleep in one place a night, so a stay that overlaps another for the same person is refused.
 - **Location lookups** for "I'm here" and new places use OpenStreetMap's free service.
 - **Backups:** Supabase keeps daily backups only on paid plans. On the free plan, use **☰ → Backups**: "Download data" (one .json file) and "Download photos (.zip)", and keep both somewhere safe. "Restore from backup" puts a data file back: missing rows return, matching rows go back to the backup version, and nothing newer is deleted. The home page reminds you when it has been 30 days. Never commit backups to this repo; it is public.
