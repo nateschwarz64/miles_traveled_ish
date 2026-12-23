@@ -117,7 +117,7 @@ const onHome = a => { const h = D().homes.find(x => x.id === a); return !h || ma
 const MAY = {
   editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
   dayLeg: onTrip, dayNight: onTrip, dayExtend: onTrip, askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
-  editLeg: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
+  editLeg: onRow('legs'), tdLeg: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
   editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'), newVoice: a => onTrip(a), deleteClip: a => { const c = D().clips.find(x => x.id === a); return !c || onTrip(c.trip_id); },
   editPerson: a => mayPerson(a) && (!isGroup(a) || isAdmin()), facePhoto: a => mayPerson(a) && (!isGroup(a) || isAdmin()), newHome: onPerson, copyHomes: onPerson, editHome: onHome, deleteHome: onHome, addWish: () => mayPerson(S.focus),
   deleteWish: a => mayPerson((D().wishes.find(w => w.id === a) || {}).person_id), shareStays: anAdmin, talkedTo: anAdmin, interviews: anAdmin, interview: anAdmin,
@@ -1414,7 +1414,7 @@ async function legFromRow(r, tripId, who) {
 
 // the day a new flight, stay, story or summit starts on: today if it falls inside the trip, else the trip's first day
 function tripDay(trip) { const t = X().trip[trip]; if (!t || !isDate(t.start_date)) return S.today; const end = isDate(t.end_date) ? t.end_date : t.start_date; return S.today >= t.start_date && S.today <= end ? S.today : t.start_date; }
-function legForm({ id, trip, prefill, title } = {}) {
+function legForm({ id, trip, prefill, title, onSaved } = {}) {
   const l = id ? D().legs.find(x => x.id === id) : Object.assign({ mode: 'Flight', trip_id: trip || (F().current || {}).id || '', date: tripDay(trip || (F().current || {}).id), people: trip ? tripPeople(trip).filter(p => P0(p).kind !== 'group') : [S.focus] }, prefill || {});
   if (!l.people || !l.people.length) l.people = [S.focus];
   openSheet(id ? 'Edit flight or drive' : (title || 'New flight or drive'), `${datalists()}<form id="legF">
@@ -1476,6 +1476,7 @@ function legForm({ id, trip, prefill, title } = {}) {
       rec.id = id || newId();
       await save('legs', rec);
       if (rec.end_date && !was) await overnightNight(Object.assign({}, l, rec));
+      if (onSaved) onSaved(rec);
       toast('Saved'); closeSheet(); refresh();
     }); };
   });
@@ -2352,27 +2353,50 @@ function travelDays(legs) {
 }
 // one travel day, leg by leg: each flight or drive (tap to edit it), the connection or layover nights between,
 // and the totals. Opened from a trip's travel days, the longest travel days and the records.
+// The sheet follows the day by its legs, so it stays open on the same day after you add, edit or remove one.
+let tdIds = new Set();
+const tdFind = () => {
+  const l0 = D().legs.find(l => tdIds.has(l.id)); if (!l0) return null;
+  const t = travelDays(X().legsByTrip.get(l0.trip_id) || [l0]).filter(x => x.legs.some(l => tdIds.has(l.id))).sort((a, b) => b.legs.length - a.legs.length)[0];
+  if (t) tdIds = new Set(t.legs.map(l => l.id)); return t;
+};
 function travelDaySheet(legId) {
-  const l0 = D().legs.find(l => l.id === legId); if (!l0) return;
-  const t = travelDays(X().legsByTrip.get(l0.trip_id) || [l0]).find(x => x.legs.some(l => l.id === legId)); if (!t) return;
+  tdIds = new Set([legId]); if (!tdFind()) return;
+  openSheet('Travel day', () => tdHtml(tdFind()), body => {
+    const f = body.querySelector('#doorF'), t = tdFind(); if (f && t) f.onsubmit = e => { e.preventDefault(); submit(async () => { await saveDoor(t, body.querySelector('#doorH').value); toast('Saved'); closeSheet(); refresh(); }); };
+  });
+}
+function tdHtml(t) {
+  if (!t) return '<div class="empty">This travel day has no flights or drives left.</div>';
   const trip = X().trip[t.trip_id], short = p => esc(String(p || '?').split(',')[0]);
   const arr = l => isDate(l.end_date) && l.end_date > l.date ? l.end_date : l.date;
+  const add = (l, where, text) => `<button class="btn small ghost td-add" data-click="tdLeg" data-arg="${esc(l.id + '|' + where)}">${text}</button>`;
   const rows = t.legs.map((l, i) => {
     const h = legHours(l), nx = t.legs[i + 1], gap = nx ? daysBetween(arr(l), nx.date) : 0;
     const what = isFlight(l) && l.from_airport ? `${esc(l.from_airport)} → ${esc(l.to_airport || '?')}` : `${short(l.from_place)} → ${short(l.to_place)}`;
     return `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="icon">${legIcon(l)}</span><div class="grow"><div class="t">${what}${l.flight_no ? ' · ' + esc(l.flight_no) : ''}</div>
         <div class="s">${esc(l.mode)} · ${niceDate(l.date)}${overnightLeg(l) ? ' → ' + niceDate(l.end_date) + ' (overnight)' : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${isFlight(l) && l.from_place ? ` · ${short(l.from_place)} → ${short(l.to_place)}` : ''}</div></div><b class="mono">${h ? '~' + fmt1(h) + ' h' : ''}</b><span class="icon">✎</span></div>
-      ${nx ? `<div class="item" style="opacity:.75"><span class="icon">${gap ? '🛏' : '⏱'}</span><div class="grow"><div class="s">${gap ? `Layover in ${short(l.to_place)}: ${gap} night${gap === 1 ? '' : 's'}` : `Connection in ${short(l.to_place)} (~${CONNECT_H} h counted)`}</div></div></div>` : ''}`;
+      ${nx ? `<div class="item" style="opacity:.75"><span class="icon">${gap ? '🛏' : '⏱'}</span><div class="grow"><div class="s">${gap ? `Layover in ${short(l.to_place)}: ${gap} night${gap === 1 ? '' : 's'}` : `Connection in ${short(l.to_place)} (~${CONNECT_H} h counted)`}</div></div>${add(l, 'after', '＋ Leg here')}</div>` : ''}`;
   }).join('');
-  openSheet('Travel day', `<div class="card"><div class="kicker">${tdWhen(t)}</div><h2 style="margin:4px 0">${tdIcons(t)} ${tdRoute(t)}</h2>
+  const f = t.legs[0], z = t.legs[t.legs.length - 1];
+  return `<div class="card"><div class="kicker">${tdWhen(t)}</div><h2 style="margin:4px 0">${tdIcons(t)} ${tdRoute(t)}</h2>
       <div class="small muted">${short(t.from)} to ${short(t.to)}${trip ? ' · ' + esc(trip.name) : ''}</div>
       <div class="grid" style="margin-top:10px">${statCard((t.est ? '~' : '') + fmt1(t.hours), 'hours door to door')}${statCard(fmt(t.miles), 'miles')}${statCard(t.legs.length, 'flights and drives')}${statCard(t.layNights, 'layover nights')}</div></div>
     <div class="card list" style="margin-top:10px">${rows}</div>
-    <p class="tiny muted">Tap a line to edit it. Hours are on the move (miles at typical speeds) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours.${t.told ? ' This day uses the time you were told instead.' : ''}</p>
+    <div class="row wrap" style="gap:8px;margin-top:8px">${add(f, 'before', `＋ Leg before ${short(f.from_place)}`)}${add(z, 'after', `＋ Leg after ${short(z.to_place)}`)}</div>
+    <p class="tiny muted">Tap a line to edit it, or add a flight, drive, train or bus before, between or after. Hours are on the move (miles at typical speeds) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours.${t.told ? ' This day uses the time you were told instead.' : ''}</p>
     ${hasDoor() ? `<form id="doorF" class="card" style="margin-top:10px"><label for="doorH">Know the real time, door to door?</label><div class="row" style="gap:8px"><input id="doorH" class="grow" value="${t.told || ''}" placeholder="55 hours" autocomplete="off"><button class="btn small">Save</button></div><div class="tiny muted" style="margin-top:3px">It replaces the app's guess everywhere. Clear it to go back to the guess.</div></form>` : ''}
-    ${trip ? `<button class="btn ghost" style="width:100%;margin-top:8px" data-click="trip" data-arg="${esc(trip.id)}">Open ${esc(trip.name)}</button>` : ''}`, body => {
-    const f = body.querySelector('#doorF'); if (f) f.onsubmit = e => { e.preventDefault(); submit(async () => { await saveDoor(t, body.querySelector('#doorH').value); toast('Saved'); closeSheet(); refresh(); }); };
-  });
+    ${trip ? `<button class="btn ghost" style="width:100%;margin-top:8px" data-click="trip" data-arg="${esc(trip.id)}">Open ${esc(trip.name)}</button>` : ''}`;
+}
+// a new leg on a travel day: "before" ends where the first leg starts; "after" starts where that leg ended, the day
+// it got there. Same trip, people and kind of travel as the leg beside it.
+function tdLeg(arg) {
+  const i = arg.lastIndexOf('|'), id = arg.slice(0, i), where = arg.slice(i + 1), l = D().legs.find(x => x.id === id); if (!l) return;
+  const arr = isDate(l.end_date) && l.end_date > l.date ? l.end_date : l.date, before = where === 'before';
+  const prefill = Object.assign({ mode: l.mode, trip_id: l.trip_id || '', people: (l.people || []).slice(), date_confidence: l.date_confidence || null },
+    before ? { date: l.date, to_place: l.from_place, to_airport: isFlight(l) ? l.from_airport : null, from_place: '' }
+      : { date: arr, from_place: l.to_place, from_airport: isFlight(l) ? l.to_airport : null, to_place: '' });
+  legForm({ trip: l.trip_id, title: before ? 'Leg before this one' : 'Next leg', prefill, onSaved: rec => tdIds.add(rec.id) });
 }
 // the door-to-door time someone remembers is kept on the travel day's first leg
 const hasDoor = () => 'door_hours' in (D().legs[0] || {});
@@ -4267,7 +4291,7 @@ const ACTIONS = {
   go: a => { closeAll(); go(a); }, pickWho, whoSide: a => setSide(a), focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
   more: () => moreSheet(), fixSheet: () => fixSheet(), backupSheet: () => backupSheet(), accountSheet: () => accountSheet(), packingSheet: () => packingSheet(), addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
-  travelDay: a => travelDaySheet(a),
+  travelDay: a => travelDaySheet(a), tdLeg: a => tdLeg(a),
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
