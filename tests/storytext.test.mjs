@@ -1,7 +1,7 @@
 // Tests for reading a trip told as numbered stops. The trips are made up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readStory, storyLines, nightsIn, fillNights, readWhen, enterInList, isProse } from '../web/js/storytext.js';
+import { readStory, storyLines, nightsIn, fillNights, readWhen, enterInList, isProse, endOf } from '../web/js/storytext.js';
 import { directionStops } from '../web/js/placelink.js';
 
 const brief = t => readStory(t).map(s => [s.kind === 'home' ? 'home' : s.text, s.kind === 'layover' ? 'layover' : s.nights, s.mode].map(x => x ?? '-').join('|'));
@@ -49,4 +49,12 @@ test('sentences are told apart from a list', () => {
   assert.equal(isProse('1. JFK, but we only were in the airport because the next flight was leaving in an hour or so\n2. Jakarta'), false);
   assert.equal(isProse('Lima then Cusco then home'), false);
   assert.equal(isProse('Lima\nCusco'), false);
+});
+test('one-way trips', () => {
+  assert.equal(endOf('1. JFK, airport only\n2. moved to Lima'), 'moved');
+  assert.equal(endOf('1. moved the car to Lima\n2. Cusco'), '');
+  assert.equal(endOf('1. Lima, one way'), 'oneway');
+  assert.equal(endOf('1. Lima\n2. home'), '');
+  assert.deepEqual(readStory('1. one-way flight to Lima\n2. moved to Cusco').map(s => [s.text, s.mode]), [['Lima', 'Flight'], ['Cusco', null]]);
+  assert.deepEqual(readStory("1. Lima\n2. Cusco, and never came back").map(s => s.text), ['Lima', 'Cusco']);
 });
