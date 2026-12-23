@@ -7,6 +7,7 @@ import { checkTrip } from './check.js';
 import { hereBy, membersAt, familyGroups, familyOn, homesLived, whoGroups, familyMoments } from './store.js';
 import { parseMapsLink, photonHit, photonUrl, directionStops } from './placelink.js';
 import { readStory, fillNights, readWhen, nightsIn, enterInList, isProse, endOf } from './storytext.js';
+import { tripAsks, personAsks, interviewOrder, readHours } from './interview.js';
 import { FOURTEENERS, findFourteener, fourteenerOf } from './peaks.js';
 import { odometer, countUp, globe, race, lineChart, fillStamps } from './fun.js';
 import { initRoutes, groundPoints, watchLine, along, onProgress, onRoutes, routeMiles, routeKind, prefetch } from './roads.js';
@@ -713,7 +714,7 @@ function routeHtml(id) {
     return hopRow(x) + stopRow(x);
   };
   const hopRow = x => {
-    const l = x.leg; return `${l ? `<div class="hop"><span class="dot">${legIcon(l)}</span><div class="grow tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="small">${esc(l.mode === 'Flight' && l.from_airport ? `${l.from_airport} → ${l.to_airport}` : l.mode)}${l.flight_no ? ' ' + esc(l.flight_no) : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) : ''}</span></div>
+    const l = x.leg; return `${l ? `<div class="hop"><span class="dot">${legIcon(l)}</span><div class="grow tap" data-click="editLeg" data-arg="${esc(l.id)}"><span class="small">${esc(l.mode === 'Flight' && l.from_airport ? `${l.from_airport} → ${l.to_airport || String(l.to_place || '?').split(',')[0]}` : l.mode)}${l.flight_no ? ' ' + esc(l.flight_no) : ''} · ${l.miles ? fmt(l.miles) + ' mi' : 'no miles'}${l.date_confidence && l.date_confidence !== 'Exact' ? ' · ' + esc(l.date_confidence.toLowerCase()) : ''}</span></div>
         ${x.sameDay ? `<button class="icon small" title="Earlier" data-click="moveLeg" data-arg="${esc(l.id)}|-1">↑</button>` : ''}${x.nextSameDay ? `<button class="icon small" title="Later" data-click="moveLeg" data-arg="${esc(l.id)}|1">↓</button>` : ''}</div>` : ''}`;
   };
   const stopRow = x => {
@@ -2032,6 +2033,7 @@ function renderPeople() {
   const el = $('#page-people'), me = P0(S.focus), comps = companions(S.focus);
   const fam = X().family, people = comps.filter(c => P0(c.id).kind !== 'group'), groups = comps.filter(c => P0(c.id).kind === 'group'), allGroups = D().people.filter(p => p.kind === 'group').sort((a, b) => a.name.localeCompare(b.name));
   el.innerHTML = `<h1>People</h1>
+    ${interviewCard()}
     <div class="section"><h2>Who ${esc(me.name)} travels with</h2></div>
     <div class="card"><div class="seg" style="margin-bottom:10px">${[['miles', 'Miles together'], ['trips', 'Trips together'], ['legs', 'Flights & drives']].map(([k, l]) => `<button class="${UI.raceMetric === k ? 'on' : ''}" data-click="raceMetric" data-arg="${k}">${l}</button>`).join('')}</div><div id="race"></div>
       <p class="tiny muted" style="margin:8px 0 0">Cumulative ${UI.raceMetric === 'miles' ? 'miles' : UI.raceMetric} with each person, year by year. Add faces by tapping someone below.</p></div>
@@ -2254,7 +2256,7 @@ function legHours(l) {
 // layover (in-transit) nights there. Nothing is stored: they're worked out from the legs and nights already logged.
 const CONNECT_H = 1.5, GROUND_DAY_H = 18;
 // for awards: a drive or boat logged as one leg but too long for one day (a 3-day road trip home) isn't a travel day
-const realDay = t => t.hours > 0 && t.ground <= GROUND_DAY_H;
+const realDay = t => t.hours > 0 && (t.told || t.ground <= GROUND_DAY_H);
 function travelDays(legs) {
   const out = [], arr = l => isDate(l.end_date) && l.end_date > l.date ? l.end_date : l.date;
   const transitNight = (tid, place, d) => (X().staysByTrip.get(tid) || []).some(s => s.in_transit && s.arrive <= d && d < s.leave && samePlace(s.place, place));
@@ -2268,9 +2270,9 @@ function travelDays(legs) {
     });
   });
   return out.map(t => {
-    const f = t.legs[0], z = t.legs[t.legs.length - 1], moving = sum(t.legs, legHours);
-    return Object.assign(t, { id: f.id, from: f.from_place, to: z.to_place, start: f.date, end: arr(z), miles: sum(t.legs, l => num(l.miles)), moving,
-      hours: moving + t.connections * CONNECT_H, ground: sum(t.legs.filter(l => !isFlight(l)), legHours), est: t.legs.some(l => !(l.mode === 'Hike' && /\d\s*h/i.test(l.notes || ''))),
+    const f = t.legs[0], z = t.legs[t.legs.length - 1], moving = sum(t.legs, legHours), said = t.legs.find(l => num(l.door_hours) > 0), told = said ? num(said.door_hours) : 0;
+    return Object.assign(t, { told, id: f.id, from: f.from_place, to: z.to_place, start: f.date, end: arr(z), miles: sum(t.legs, l => num(l.miles)), moving,
+      hours: told || moving + t.connections * CONNECT_H, ground: sum(t.legs.filter(l => !isFlight(l)), legHours), est: !told && t.legs.some(l => !(l.mode === 'Hike' && /\d\s*h/i.test(l.notes || ''))),
       chain: [f.from_place].concat(t.legs.map(l => l.to_place)).map(p => String(p || '?').split(',')[0]), codes: f.from_airport && t.legs.every(isFlight) ? [f.from_airport].concat(t.legs.map(l => l.to_airport)) : null });
   });
 }
@@ -2292,8 +2294,18 @@ function travelDaySheet(legId) {
       <div class="small muted">${short(t.from)} to ${short(t.to)}${trip ? ' · ' + esc(trip.name) : ''}</div>
       <div class="grid" style="margin-top:10px">${statCard((t.est ? '~' : '') + fmt1(t.hours), 'hours door to door')}${statCard(fmt(t.miles), 'miles')}${statCard(t.legs.length, t.legs.length === 1 ? 'leg' : 'legs')}${statCard(t.layNights, 'layover nights')}</div></div>
     <div class="card list" style="margin-top:10px">${rows}</div>
-    <p class="tiny muted">Tap a leg to edit it. Hours are on the move (miles at typical speeds) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours.</p>
-    ${trip ? `<button class="btn ghost" style="width:100%;margin-top:8px" data-click="trip" data-arg="${esc(trip.id)}">Open ${esc(trip.name)}</button>` : ''}`);
+    <p class="tiny muted">Tap a leg to edit it. Hours are on the move (miles at typical speeds) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours.${t.told ? ' This day uses the time you were told instead.' : ''}</p>
+    ${hasDoor() ? `<form id="doorF" class="card" style="margin-top:10px"><label for="doorH">Know the real time, door to door?</label><div class="row" style="gap:8px"><input id="doorH" class="grow" value="${t.told || ''}" placeholder="55 hours" autocomplete="off"><button class="btn small">Save</button></div><div class="tiny muted" style="margin-top:3px">It replaces the app's guess everywhere. Clear it to go back to the guess.</div></form>` : ''}
+    ${trip ? `<button class="btn ghost" style="width:100%;margin-top:8px" data-click="trip" data-arg="${esc(trip.id)}">Open ${esc(trip.name)}</button>` : ''}`, body => {
+    const f = body.querySelector('#doorF'); if (f) f.onsubmit = e => { e.preventDefault(); submit(async () => { await saveDoor(t, body.querySelector('#doorH').value); toast('Saved'); closeSheet(); refresh(); }); };
+  });
+}
+// the door-to-door time someone remembers is kept on the travel day's first leg
+const hasDoor = () => 'door_hours' in (D().legs[0] || {});
+async function saveDoor(t, text) {
+  const h = readHours(text); if (Number.isNaN(h)) throw new Error('Type the time like "55 hours" or "9:30".');
+  const rows = t.legs.filter((l, i) => i === 0 ? num(l.door_hours) !== num(h) : l.door_hours != null).map(l => ({ id: l.id, trip_id: l.trip_id, mode: l.mode, door_hours: l === t.legs[0] ? h : null }));
+  if (rows.length) await saveMany('legs', rows);
 }
 const tdRoute = t => esc((t.codes && t.codes.every(Boolean) ? t.codes : t.chain).join(' → '));
 const tdWhen = t => niceDate(t.start) + (t.end !== t.start ? ' – ' + niceDate(t.end) : '');
@@ -2341,7 +2353,7 @@ function records(P) {
   const lf = best(P.flights, l => num(l.miles)); if (lf) out.push({ label: 'Longest flight', sub: `${lf.name} · ${niceDate(lf.date)}`, value: fmt(lf.miles) + ' mi' });
   const rd = best(P.legs.filter(l => !isFlight(l)), l => num(l.miles)); if (rd) out.push({ label: 'Longest drive', sub: `${rd.name || rd.to_place} · ${niceDate(rd.date)}`, value: fmt(rd.miles) + ' mi' });
   const tds = travelDays(P.legs).filter(realDay);
-  const td = best(tds, t => t.hours); if (td && td.hours) out.push({ td: td.id, label: 'Longest travel day', sub: `${(td.codes && td.codes.every(Boolean) ? td.codes : td.chain).join(' → ')} · ${niceDate(td.start)}`, value: '~' + fmt1(td.hours) + ' h' });
+  const td = best(tds, t => t.hours); if (td && td.hours) out.push({ td: td.id, label: 'Longest travel day', sub: `${(td.codes && td.codes.every(Boolean) ? td.codes : td.chain).join(' → ')} · ${niceDate(td.start)}`, value: (td.est ? '~' : '') + fmt1(td.hours) + ' h' });
   const tl = best(tds, t => t.legs.length * 1000 + t.hours); if (tl && tl.legs.length > 1) out.push({ td: tl.id, label: 'Most legs in one travel day', sub: `${(tl.codes && tl.codes.every(Boolean) ? tl.codes : tl.chain).join(' → ')} · ${niceDate(tl.start)}`, value: tl.legs.length });
   const tm = best(tds, t => t.miles); if (tm && tm.miles) out.push({ td: tm.id, label: 'Most miles in one travel day', sub: `${(tm.codes && tm.codes.every(Boolean) ? tm.codes : tm.chain).join(' → ')} · ${niceDate(tm.start)}`, value: fmt(tm.miles) + ' mi' });
   const fy = sumBy(P.flights.filter(l => isDate(l.date)), l => l.date.slice(0, 4), () => 1)[0]; if (fy) out.push({ label: 'Most flights in a year', sub: fy[0], value: fy[1] });
@@ -3891,9 +3903,10 @@ function drawTold() {
   pts.forEach(([ll, n, x]) => L.marker(ll, { icon: L.divIcon({ className: 'told-pin' + (x.near ? ' ask' : ''), html: String(n), iconSize: [24, 24] }) }).bindTooltip(esc(x.at.value || x.text)).addTo(toldLayer));
   if (all.length) toldMap.fitBounds(L.latLngBounds(all).pad(.12), { maxZoom: 8, animate: false });
 }
-function storyBox() {
+function storyBox(pid) {
   if (!told) { try { told = Object.assign(toldNew(), JSON.parse(localStorage.getItem(TOLD_KEY) || '{}')); } catch (e) { told = toldNew(); } }
   told.people = told.people.filter(p => X().person[p]); if (!told.people.length) told.people = [S.focus];
+  if (pid && X().person[pid] && !told.text.trim()) Object.assign(told, { people: [pid], from: '' });
   openSheet('Tell a trip', () => `${datalists()}<form id="toldF" class="told"><div class="told-l">
       <label for="toldFrom">🏠 Home</label><input id="toldFrom" list="placesList" value="${esc(told.from)}" autocomplete="off"><div id="toldHomeNote" class="tiny muted" style="margin-top:3px"></div>
       <label class="told-keep" id="toldKeep" hidden><input type="checkbox" id="toldKeepBox" ${told.keepHome ? 'checked' : ''}><span id="toldKeepWho"></span></label>
@@ -4004,14 +4017,96 @@ async function saveTold() {
     .concat(end === 'moved' ? who.filter(p => homeOn(d, p) !== cur.value).map(p => ({ person_id: p, from_date: addDays(day0, nights - (rows[rows.length - 1].nights || 0)), place: cur.value })) : []).map(h => ({ id: newId(), ...h }));
   if (homes.length) await saveMany('homes', homes);
   told = null; toldRows = []; try { localStorage.removeItem(TOLD_KEY); } catch (e) {}
-  toast(`Made ${trip.name}: ${legs.length} leg${legs.length === 1 ? '' : 's'}, ${nights} night${nights === 1 ? '' : 's'}`); closeAll(); refresh(); tripDetail(tid);
+  toast(`Made ${trip.name}: ${legs.length} leg${legs.length === 1 ? '' : 's'}, ${nights} night${nights === 1 ? '' : 's'}`); closeAll(); refresh(); tripDetail(tid); askTrip(tid, true);
+}
+// ------------------------------------------------------------------ before they go, and who to interview
+// Two or three quick questions while the person who told a trip is still in the room (interview.js picks them). Any of
+// them can be left blank: it stays on that person's interview page until it's answered or marked "They don't know".
+let asked = null; // { trip, fresh, teller, story, door, type, photos }
+const canSkip = () => 'skip' in (D().trips[0] || {}), canTalk = () => 'talked' in (D().people[0] || {});
+const guessDay = id => travelDays(X().legsByTrip.get(id) || []).filter(t => t.legs.length > 1 && t.hours >= 5).sort((a, b) => b.hours - a.hours)[0] || null;
+const asksFor = id => tripAsks({ trip: X().trip[id], stories: D().stories.filter(s => s.trip_id === id).length, photos: D().photos.filter(p => p.trip_id === id).length, day: hasDoor() ? guessDay(id) : null });
+function askTrip(id, fresh) {
+  const who = tripPeople(id).filter(p => P0(p).kind !== 'group'), me = S.me && S.me.id;
+  asked = { trip: id, fresh: !!fresh, teller: asked && who.includes(asked.teller) ? asked.teller : who.includes(S.focus) && S.focus !== me ? S.focus : who.includes(me) ? me : who[0] || me || '', story: '', door: '', type: '', photos: 0 };
+  if (!asksFor(id).length) return fresh ? null : tripDetail(id);
+  openSheet(() => asked && asked.fresh ? 'Before they go' : (X().trip[id] || {}).name || 'Trip', () => askHtml(), body => {
+    const f = body.querySelector('#askF'); if (!f) return;
+    ['story', 'door'].forEach(k => { const el = f.querySelector('#ask_' + k); if (el) el.oninput = () => { asked[k] = el.value; }; });
+    f.onsubmit = e => { e.preventDefault(); submit(() => saveAsk()); };
+  });
+}
+// redraw after a tap without losing the place on the page
+function showAsk() { const c = $('#sheet .sheet-card'), y = c.scrollTop; showSheet(); c.scrollTop = y; }
+function askHtml() {
+  const t = asked && X().trip[asked.trip]; if (!t) return '<div class="empty">This trip was deleted.</div>';
+  const all = asksFor(t.id), who = tripPeople(t.id).filter(p => P0(p).kind !== 'group'), day = guessDay(t.id), short = p => esc(String(p || '?').split(',')[0]);
+  const shown = all.filter(k => k !== 'photo' && !(k === 'when' && asked.fresh)).slice(0, 3);
+  const skip = k => canSkip() ? `<button type="button" class="ask-skip" data-click="askSkip" data-arg="${k}">Don't ask again</button>` : '';
+  const head = (label, k, id) => `<div class="row between ask-q"><label ${id ? `for="${id}"` : ''}>${label}</label>${skip(k)}</div>`;
+  const home = homeOn(isDate(t.start_date) ? t.start_date : S.today, asked.teller), Q = {
+    story: () => `${head('What do you still tell people about it?', 'story', 'ask_story')}<textarea id="ask_story" rows="4" placeholder="In their words">${esc(asked.story)}</textarea>`,
+    door: () => `${head(`How long did ${tdRoute(day)} take, door to door?`, 'door', 'ask_door')}<input id="ask_door" value="${esc(asked.door)}" placeholder="55 hours" autocomplete="off"><div class="tiny muted" style="margin-top:3px">The app's guess is about ${fmt(day.hours)} hours. What they remember replaces it.</div>`,
+    type: () => `${head('What was the trip for?', 'type')}<div class="seg">${TRIP_TYPES.map(x => `<button type="button" class="${asked.type === x ? 'on' : ''}" aria-pressed="${asked.type === x}" data-click="askType" data-arg="${x}">${x}</button>`).join('')}</div>`,
+    when: () => `${head('About when was it?', 'when')}<div class="small">${isDate(t.start_date) ? `Now it says ${niceDate(t.start_date)}, a rough guess.` : 'No date yet.'}${home ? ` Were they living in ${short(home)} then?` : ''}</div><button type="button" class="btn small ghost" style="margin-top:6px" data-click="editTrip" data-arg="${esc(t.id)}">Change the dates</button>`
+  };
+  return `<form id="askF" class="ask">
+    ${who.length > 1 ? `<div class="ask-q"><label>Who's telling it?</label></div><div class="seg">${who.map(p => `<button type="button" class="${asked.teller === p ? 'on' : ''}" aria-pressed="${asked.teller === p}" data-click="askTeller" data-arg="${esc(p)}">${esc(P0(p).name)}</button>`).join('')}</div>` : ''}
+    ${shown.map(k => Q[k]()).join('')}
+    ${all.includes('photo') ? `${head('Got a photo from it?', 'photo')}<button type="button" class="btn small ghost" data-click="askPhoto">📷 Add photos</button>` : asked.photos ? `<div class="small muted" style="margin-top:16px">📷 ${asked.photos} photo${asked.photos === 1 ? '' : 's'} added</div>` : ''}
+    <div class="row wrap" style="gap:8px;margin-top:20px"><button type="button" class="btn gold" data-click="askReplay">▶ Save and replay</button><button class="btn">Save</button></div>
+    <p class="tiny muted" style="margin:10px 0 0">Leave anything blank. It waits under Logbook → People → Who to interview.</p></form>`;
+}
+async function askPhoto() {
+  const a = asked; pickFiles(true, async files => { await uploadPhotos(files, { trip_id: a.trip, date: (X().trip[a.trip] || {}).start_date || null, people: [] }); a.photos += files.length; showAsk(); });
+}
+function skipAsk(k) {
+  submit(async () => { const t = X().trip[asked.trip]; await save('trips', { id: t.id, name: t.name, skip: uniq((t.skip || []).concat(k)) }); if (asksFor(t.id).length) showAsk(); else { asked = null; closeSheet(); } });
+}
+async function saveAsk(replay) {
+  const a = asked, t = X().trip[a.trip], me = S.me && S.me.id, p = X().person[a.teller]; let n = 0;
+  if (Number.isNaN(readHours(a.door))) { $('#ask_door').focus(); throw new Error('Type the time like "55 hours" or "2 days".'); }
+  if (a.door.trim()) { await saveDoor(guessDay(t.id), a.door); a.door = ''; n++; }
+  if (a.type) { await save('trips', { id: t.id, name: t.name, trip_type: a.type }); a.type = ''; n++; }
+  if (a.story.trim()) { await save('stories', { id: newId(), date: t.start_date || null, title: p ? `${p.name} on ${t.name}` : t.name, body: a.story.trim(), trip_id: t.id, place: t.place || null, people: p ? [p.id] : [], author: p ? p.id : me || null }); a.story = ''; n++; }
+  if ((n || a.photos || a.fresh) && p && p.id !== me && canTalk() && p.talked !== S.today) await save('people', { id: p.id, name: p.name, talked: S.today });
+  asked = null; if (n) toast('Saved'); closeSheet(); refresh(); if (replay) playTrip(t.id);
+}
+// family old enough to ask, except whoever is signed in
+const interviewees = () => D().people.filter(p => p.kind === 'family' && X().seen(p.id) && !(S.me && S.me.id === p.id) && !(isDate(p.birthday) && daysBetween(p.birthday, S.today) < 5 * 365.25))
+  .map(p => ({ person: p, trips: person(p.id).trips, homes: homesLived(p.id), today: S.today }));
+const askList = r => personAsks(r);
+function interviewCard() {
+  const rows = interviewOrder(interviewees()); if (!rows.length) return '';
+  const next = rows[0], first = askList(next)[0], left = rows.filter(r => !r.person.talked).length;
+  return `<div class="card row between tap" data-click="interviews" style="gap:12px">${avatar(next.person, 44)}<div class="grow"><b>Who to interview</b><div class="small muted">Next: ${esc(next.person.name)}${first ? `. "${esc(first)}"` : ''}${canTalk() ? ` ${left ? `${left} of ${rows.length} not talked to yet.` : 'Everyone has been talked to.'}` : ''}</div></div><span class="icon">›</span></div>`;
+}
+const tripYears = ts => { const y = ts.map(t => t.start_date).filter(isDate).map(d => d.slice(0, 4)).sort(); return y.length ? (y[0] === y[y.length - 1] ? y[0] : `${y[0]} to ${y[y.length - 1]}`) : ''; };
+function interviewsSheet() {
+  openSheet('Who to interview', () => `<div class="card list">${interviewOrder(interviewees()).map(r => { const q = askList(r), y = tripYears(r.trips);
+    return `<div class="item tap" data-click="interview" data-arg="${esc(r.person.id)}">${avatar(r.person, 40)}<div class="grow"><div class="t">${esc(r.person.name)}</div><div class="s">${r.trips.length ? `${r.trips.length} trip${r.trips.length === 1 ? '' : 's'}${y ? `, ${y}` : ''}` : 'No trips yet'}${q[0] ? ` · ${esc(q[0])}` : ''}</div></div>${canTalk() ? `<span class="chip ${r.person.talked ? 'gray' : 'warn'}">${r.person.talked ? 'Talked ' + niceDate(r.person.talked) : 'Not yet'}</span>` : ''}<span class="icon">›</span></div>`; }).join('')}</div>
+    <p class="tiny muted">People you haven't talked to come first, then whoever has the longest stretch with no trips.</p>`);
+}
+function interviewSheet(id) {
+  openSheet(() => `Interview ${P0(id).name}`, () => {
+    const p = X().person[id], r = interviewees().find(x => x.person.id === id) || { person: p, trips: person(id).trips, homes: homesLived(id), today: S.today }, q = askList(r);
+    const NAMES = { story: 'a story', door: 'door-to-door time', type: 'what it was for', when: 'when it was', photo: 'a photo' };
+    // day hikes would bury the real trips, and the longest trips have the most to tell
+    const open = r.trips.filter(t => !(isDate(t.start_date) && t.start_date > S.today) && (tripDays(t) || 2) > 1).map(t => ({ t, k: asksFor(t.id) })).filter(x => x.k.length).sort((a, b) => b.k.length - a.k.length || (tripDays(b.t) || 0) - (tripDays(a.t) || 0));
+    const row = ({ t, k }) => `<div class="item tap" data-click="askTrip" data-arg="${esc(t.id)}"><div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${isDate(t.start_date) ? t.start_date.slice(0, 4) + ' · ' : ''}missing ${esc(k.map(x => NAMES[x]).join(', '))}</div></div><span class="icon">›</span></div>`;
+    return `<div class="row wrap" style="gap:8px"><button class="btn gold" data-click="storyBox" data-arg="${esc(id)}">🗣 Tell a trip</button>${canTalk() ? `<button class="btn ghost" data-click="talkedTo" data-arg="${esc(id)}">${p.talked === S.today ? '✓ Talked today' : 'Mark as talked today'}</button>` : ''}<button class="btn ghost" data-click="person" data-arg="${esc(id)}">Their page</button></div>
+      ${canTalk() && p.talked && p.talked !== S.today ? `<p class="small muted" style="margin:8px 0 0">Last talked ${niceDate(p.talked)}.</p>` : ''}
+      ${q.length ? `<div class="section"><h3>Ask ${esc(p.name)}</h3></div><div class="card"><ul class="ask-list">${q.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      ${open.length ? `<div class="section"><h3>About trips already here</h3><span class="kicker">${open.length}</span></div><div class="card list">${open.slice(0, 6).map(row).join('')}</div>${open.length > 6 ? `<details class="card"><summary>${open.length - 6} more</summary><div class="list">${open.slice(6).map(row).join('')}</div></details>` : ''}` : ''}`;
+  });
 }
 async function confirmDel(table, id, what, cleanup) {
   if (!confirm(`Delete ${what}? This can't be undone.`)) return;
   await submit(async () => { if (cleanup) await cleanup(); await remove(table, id); toast('Deleted'); closeSheet(); refresh(); });
 }
 const ACTIONS = {
-  storyBox: () => storyBox(), toldPick: a => toldPick(a), toldSort: () => toldSort(), toldWords: () => { $('#toldText').value = told.text = told.said; told.said = ''; keepTold(); readTold(); }, toldSame: () => toldAdd('same way back'), toldClear: () => { if (told && told.text.trim() && !confirm('Clear this story?')) return; told = Object.assign(toldNew(), { people: told ? told.people : [], from: told ? told.from : '' }); keepTold(); toldRows = []; closeSheet(); storyBox(); },
+  storyBox: a => storyBox(a), interviews: () => interviewsSheet(), interview: a => interviewSheet(a), askTrip: a => askTrip(a), askTeller: a => { asked.teller = a; showAsk(); }, askType: a => { asked.type = asked.type === a ? '' : a; showAsk(); }, askSkip: a => skipAsk(a), askPhoto: () => askPhoto(), askReplay: () => submit(() => saveAsk(true)),
+  talkedTo: a => submit(async () => { const p = P0(a), on = p.talked === S.today; await save('people', { id: p.id, name: p.name, talked: on ? null : S.today }); toast(on ? 'Unmarked' : `Marked: talked to ${p.name} today`); refresh(); }), toldPick: a => toldPick(a), toldSort: () => toldSort(), toldWords: () => { $('#toldText').value = told.text = told.said; told.said = ''; keepTold(); readTold(); }, toldSame: () => toldAdd('same way back'), toldClear: () => { if (told && told.text.trim() && !confirm('Clear this story?')) return; told = Object.assign(toldNew(), { people: told ? told.people : [], from: told ? told.from : '' }); keepTold(); toldRows = []; closeSheet(); storyBox(); },
   places: () => placesSheet(), peopleSheet: () => peopleSheet(),
   mergePlace: a => submit(async () => { const v = $('#mergeTo').value.trim(); if (!v) throw new Error('Type the right place.'); const to = await placeFor(v); if (!to) return; const n = placeUses(a); await mergePlace(a, to); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${to}`); closeSheet(); refresh(); }),
   deletePlace: a => { if (placeUses(a)) return toast('Something still uses this place.', true); confirmDel('places', a, a); },
