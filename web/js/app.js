@@ -3,6 +3,7 @@ import { $, esc, num, fmt, fmt1, isDate, yearOf, niceDate, addDays, daysBetween,
   cachedJson, arc, arcLines, splitDateline, wrapLng, unwrapLine, lngWindow, simplify, onVisible, EARTH, MOON, LIGHT_MPS, CONTINENTS, MONTHS, TRIP_TYPES, SERIES, OTHER, ATLAS_ALIAS, CDN } from './util.js';
 import { db, S, load, save, saveMany, remove, removeWhere, derive, hydrateImages, legEnds, orderLegs, isFlight, groundCountries, tripMiles, has, person, yearSlice, yearOfTrip, companions, isHikeTrip, summits, legName, contentRange, NEEDS_UPDATE, tripWho, plainData, sidesOf, isAdmin } from './store.js';
 const SURE = [['Exact', 'Exact'], ['Estimated', 'Close'], ['Rough guess', 'Only roughly']]; // what's stored, what you read
+import { seesAll, mayPerson, mayTrip, mayRow, mayDropTrip, NOT_YOURS } from './store.js';
 import { checkTrip } from './check.js';
 import { hereBy, membersAt, familyGroups, familyOn, homesLived, whoGroups, familyMoments } from './store.js';
 import { parseMapsLink, photonHit, photonUrl, directionStops } from './placelink.js';
@@ -23,7 +24,7 @@ const roadsOn = () => S.D && (db.kind !== 'local' || window.TRAVEL_TEST_ROADS);
 function queueRoutes() { if (roadsOn()) prefetch(D().legs.map(l => { const [a, b] = legEnds(l); return [l, a, b]; })); }
 async function applyRoadMiles() {
   if (roadBusy || !roadsOn() || S.dbVersion < 18) return;
-  const ups = D().legs.filter(l => routeKind(l)).map(l => {
+  const ups = D().legs.filter(l => routeKind(l) && mayRow(l)).map(l => {
     const [a, b] = legEnds(l); const m = a && b ? routeMiles(a, b, routeKind(l)) : null;
     return m && (num(l.miles) !== m || l.miles_source !== 'road') ? { id: l.id, trip_id: l.trip_id, mode: l.mode, miles: m, miles_source: 'road' } : null;
   }).filter(Boolean);
@@ -105,7 +106,32 @@ function renderPage() {
   if (['stats', 'people', 'stories'].includes(UI.page)) $('#page-' + UI.page).insertAdjacentHTML('afterbegin', `<div class="seg you-seg" style="margin-bottom:10px">${[['stats', 'Stats'], ['people', 'People'], ['stories', 'Stories']].map(([k, v]) => `<button class="${UI.page === k ? 'on' : ''}" data-click="go" data-arg="${k}">${v}</button>`).join('')}</div>`);
   after($('#page-' + UI.page));
 }
-function after(root) { hydrateImages(root); fillStamps(root); root.querySelectorAll('.bar > i[data-w]').forEach(i => onVisible(i, () => i.style.width = i.dataset.w + '%')); }
+function after(root) { hideLocked(root); hydrateImages(root); fillStamps(root); root.querySelectorAll('.bar > i[data-w]').forEach(i => onVisible(i, () => i.style.width = i.dataset.w + '%')); }
+// Relatives look at their whole side of the family but change only their own household's trips and people (access.js).
+// For each tap that changes something: may this person? Anything not listed is open to everyone.
+const firstOf = a => String(a || '').split('|')[0], anAdmin = () => isAdmin();
+const onTrip = a => !a || mayTrip(firstOf(a)), onPerson = a => mayPerson(a || S.focus), onRow = t => a => { const r = D()[t].find(x => x.id === firstOf(a)); return !r || mayRow(r); };
+const onHome = a => { const h = D().homes.find(x => x.id === a); return !h || mayPerson(h.person_id); };
+const MAY = {
+  editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
+  dayLeg: onTrip, dayNight: onTrip, dayExtend: onTrip, askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
+  editLeg: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
+  editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'),
+  editPerson: a => mayPerson(a) && (!isGroup(a) || isAdmin()), facePhoto: a => mayPerson(a) && (!isGroup(a) || isAdmin()), newHome: onPerson, copyHomes: onPerson, editHome: onHome, deleteHome: onHome, addWish: () => mayPerson(S.focus),
+  deleteWish: a => mayPerson((D().wishes.find(w => w.id === a) || {}).person_id), shareStays: anAdmin, talkedTo: anAdmin, interviews: anAdmin, interview: anAdmin,
+  newGroup: anAdmin, addMember: anAdmin, deletePerson: anAdmin, saveSides: anAdmin, places: anAdmin, editPlace: anAdmin, mergePlace: anAdmin, deletePlace: anAdmin, placeSpots: anAdmin,
+  backupSheet: anAdmin, restoreBackup: anAdmin, importLegacy: anAdmin, packingSheet: anAdmin, newPackItem: anAdmin, deletePack: anAdmin,
+};
+const may = (action, arg) => !MAY[action] || MAY[action](arg);
+// buttons someone can't use go away; a row they can't open for editing stays, as plain text
+function hideLocked(root) {
+  if (isAdmin()) return;
+  root.querySelectorAll('[data-click]').forEach(el => {
+    if (may(el.dataset.click, el.dataset.arg)) return;
+    if (el.matches('button, a') || MAY[el.dataset.click] === anAdmin) el.remove(); else { el.removeAttribute('data-click'); el.classList.remove('tap'); }
+  });
+  root.querySelectorAll('.pop').forEach(p => { if (!p.querySelector('.item')) p.remove(); });
+}
 function refresh() { renderWho(); if (sheetStack.length) showSheet(); renderPage(); queueRoutes(); }
 // The top bar shows only who you're viewing as. Tap it for the "View as" sheet: search, family side,
 // and every family profile grouped by household.
@@ -121,7 +147,7 @@ function setSide(v) {
 }
 function whoSheetHtml() {
   const cl = X().familyClusters || [{ label: '', people: X().family }], n = X().family.length;
-  const sides = X().twoSides ? `<div class="who-sides">${[['all', 'Everyone'], ['1', X().sideNames[1]], ['2', X().sideNames[2]]].map(([k, v]) => `<button type="button" class="${S.side === k ? 'on' : ''}" data-click="whoSide" data-arg="${k}">${esc(v)}</button>`).join('')}</div>` : '';
+  const sides = X().twoSides && seesAll() ? `<div class="who-sides">${[['all', 'Everyone'], ['1', X().sideNames[1]], ['2', X().sideNames[2]]].map(([k, v]) => `<button type="button" class="${S.side === k ? 'on' : ''}" data-click="whoSide" data-arg="${k}">${esc(v)}</button>`).join('')}</div>` : '';
   const btn = p => `<button type="button" class="who-face${p.id === S.focus ? ' on' : ''}" data-click="focus" data-arg="${esc(p.id)}" data-name="${esc(String(p.name || '').toLowerCase())}">${avatar(p, 44)}<span>${esc(String(p.name || '').split(' ')[0])}</span></button>`;
   return `<div class="who-sheet">
     ${n > 6 ? `<input id="whoQ" type="search" placeholder="Find someone" autocomplete="off">` : ''}
@@ -937,7 +963,8 @@ function datalists() {
     <datalist id="peopleList">${D().people.map(c => `<option value="${esc(c.name)}">`).join('')}</datalist>`;
 }
 function tripOptions(blank = true) {
-  const sorted = D().trips.slice().sort((a, b) => String(b.start_date || '') < String(a.start_date || '') ? -1 : 1);
+  // picking a trip for something (blank allowed) lists only trips you may change; the map's filter lists them all
+  const sorted = D().trips.filter(t => !blank || mayTrip(t.id)).sort((a, b) => String(b.start_date || '') < String(a.start_date || '') ? -1 : 1);
   return (blank ? [['', '— none —']] : []).concat(sorted.map(t => [t.id, `${t.name} (${yearOfTrip(t) || '?'})`]));
 }
 // Type any town or spot: one of your places is used if it matches, otherwise it's looked up on the map
@@ -1604,6 +1631,7 @@ function nearestPlace(ll) {
   return best;
 }
 async function uploadPhotos(files, meta) {
+  if (!onTrip(meta.trip_id)) throw new Error(NOT_YOURS);
   let n = 0;
   for (const file of files) {
     toast(`Uploading photo ${++n} of ${files.length}…`);
@@ -1667,7 +1695,7 @@ function tripSpots(id) {
 function impMatch(ph) {
   if (ph.dupe) return 'dupe';
   if (!ph.date) return 'nodate';
-  const trips = F().allTrips.filter(t => isDate(t.start_date) && !isPlanned(t));
+  const trips = F().allTrips.filter(t => isDate(t.start_date) && !isPlanned(t) && mayTrip(t.id));
   const km = id => { const s = tripSpots(id); return ph.ll && s.length ? Math.min(...s.map(p => hav(ph.ll, X().ll[p]) * 1.609)) : 500; };
   for (const slack of [0, 1]) {
     const c = trips.filter(t => t.start_date <= addDays(ph.date, slack) && tripEnd(t) >= addDays(ph.date, -slack))
@@ -1761,16 +1789,16 @@ function photoViewer(id) {
   const t = X().trip[p.trip_id];
   openSheet(p.caption || 'Photo', `${img(p.path, '', 'style="width:100%;border-radius:12px"')}<p class="small muted">${niceDate(p.date)}${t ? ' · ' + esc(t.name) : ''}${p.place ? ' · ' + esc(p.place) : ''}</p>
     ${photoWho(p).length ? `<div class="row" style="gap:6px;margin:4px 0 8px">${faces(photoWho(p), 26)}<span class="small muted">${photoTags(p).length ? 'In this photo: ' : 'There that day: '}${esc(photoWho(p).map(i => P0(i).name).join(', '))}</span></div>` : ''}
-    <form id="capF">${datalists()}${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="two">${field({ k: 'place', label: 'Where', value: p.place, list: 'placesList' })}${field({ k: 'date', label: 'Day', type: 'date', value: p.date })}</div>${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(true), value: p.trip_id || '' })}
+    ${!mayRow(p) ? '' : `<form id="capF">${datalists()}${field({ k: 'caption', label: 'Caption', value: p.caption })}<div class="two">${field({ k: 'place', label: 'Where', value: p.place, list: 'placesList' })}${field({ k: 'date', label: 'Day', type: 'date', value: p.date })}</div>${field({ k: 'trip_id', label: 'Trip', type: 'select', options: tripOptions(true), value: p.trip_id || '' })}
       <details style="margin-top:10px" ${photoTags(p).length ? 'open' : ''}><summary class="small">Point someone out <span class="muted">(optional)</span></summary>
         <div class="tiny muted" style="margin:4px 0">Leave these empty and the photo shows everyone who was there that day. Tick people only to say who's in this one.</div>
         <div class="pick" id="photoPick">${uniq(photoDayWho(p).concat(photoTags(p), tripWho(p.trip_id || '')).filter(isPersonId)).map(i => pickChip(i, photoTags(p).includes(i))).join('') || '<span class="tiny muted">No one is on this trip yet.</span>'}</div></details>
-      <div class="row" style="margin-top:12px"><button class="btn grow">Save</button><button type="button" class="btn danger" data-click="deletePhoto" data-arg="${esc(id)}">Delete</button></div></form>`,
-    body => body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { const f = e.target, place = f.place.value.trim() ? await placeFor(f.place.value.trim()) : '';
+      <div class="row" style="margin-top:12px"><button class="btn grow">Save</button><button type="button" class="btn danger" data-click="deletePhoto" data-arg="${esc(id)}">Delete</button></div></form>`}`,
+    body => mayRow(p) && (body.querySelector('#capF').onsubmit = e => { e.preventDefault(); submit(async () => { const f = e.target, place = f.place.value.trim() ? await placeFor(f.place.value.trim()) : '';
       if (f.place.value.trim() && !place) throw new Error('Pick a place from the list or on the map.');
       const tags = [...f.querySelectorAll('#photoPick input[name=people]:checked')].map(i => i.value);
       const trip_id = f.trip_id.value || null;
-      await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null, people: tags, trip_id, stay_id: trip_id === p.trip_id && place === p.place ? p.stay_id || null : null }); closeSheet(); refresh(); }); });
+      await save('photos', { id, path: p.path, caption: f.caption.value.trim(), place: place || null, date: f.date.value || null, people: tags, trip_id, stay_id: trip_id === p.trip_id && place === p.place ? p.stay_id || null : null }); closeSheet(); refresh(); }); }));
 }
 
 // ------------------------------------------------------------------ I'm here
@@ -2083,7 +2111,7 @@ function personHtml(id) {
   const Q = p.kind === 'family' ? person(id) : null;
   const longest = legs.slice().sort((a, b) => num(b.miles) - num(a.miles))[0];
   return `<div class="row" style="gap:16px;align-items:center">${avatar(p, 92)}<div class="grow"><h2 style="margin:0">${esc(p.name)}</h2>
-      <div class="small muted">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' + (isDate(p.started) ? ` · since ${niceDate(p.started)}` : '') : 'Travel companion'}${p.email ? ' · ' + esc(p.email) : ''}</div>
+      <div class="small muted">${p.kind === 'family' ? 'Family' : p.kind === 'group' ? 'Group' + (isDate(p.started) ? ` · since ${niceDate(p.started)}` : '') : 'Travel companion'}${p.email && isAdmin() ? ' · ' + esc(p.email) : ''}</div>
       <div class="row wrap" style="gap:6px;margin-top:8px"><button class="btn small ghost" data-click="facePhoto" data-arg="${esc(id)}">📷 ${p.photo ? 'Change' : 'Add'} photo</button><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Edit</button>
       ${p.kind === 'family' && id !== S.focus ? `<button class="btn small gold" data-click="focus" data-arg="${esc(id)}">View as ${esc(p.name)}</button>` : ''}</div></div></div>
     ${p.kind === 'group' ? `<div class="section"><h3>Who's in it</h3><button class="btn small ghost" data-click="editPerson" data-arg="${esc(id)}">Change</button></div>${membersOf(id).length ? `<div class="people-grid">${membersOf(id).map(m => `<div class="person" data-click="person" data-arg="${esc(m)}">${avatar(m, 56)}<div class="n">${esc(P0(m).name)}</div></div>`).join('')}</div>` : '<div class="empty">No one yet. Tap Change to pick who\'s in this group.</div>'}` : ''}
@@ -2115,7 +2143,7 @@ function personForm(id, kind) {
   const everyone = D().people.filter(x => x.kind !== 'group' && x.id !== id).sort((a, b) => (b.kind === 'family') - (a.kind === 'family') || a.name.localeCompare(b.name));
   const tagged = id && p.kind === 'group' ? D().trips.filter(t => (t.groups || []).includes(id)).length : 0;
   openSheet(id ? 'Edit ' + (p.kind === 'group' ? 'group' : 'person') : kind === 'group' ? 'New group' : 'New person', `<form id="personF">${field({ k: 'name', label: 'Name', value: p.name, ph: kind === 'group' ? 'Family, Roommates, Church team…' : '' })}
-    ${field({ k: 'kind', label: 'This is', type: 'select', options: [['person', 'A travel companion'], ['family', 'Family'], ['group', 'A group of people (like Family or a team)']], value: p.kind })}
+    ${!isAdmin() ? `<input type="hidden" name="kind" value="${esc(p.kind)}">` : field({ k: 'kind', label: 'This is', type: 'select', options: [['person', 'A travel companion'], ['family', 'Family'], ['group', 'A group of people (like Family or a team)']], value: p.kind })}
     <div data-show="group"><label>Who's in it</label><div class="pick" id="memberPick" data-skip>${everyone.map(x => `<label>${avatar(x.id, 24)}<input type="checkbox" name="members" value="${esc(x.id)}" ${mem.includes(x.id) ? 'checked' : ''}>${esc(x.name)}</label>`).join('')}</div>
       <div class="row" style="margin-top:6px" data-skip><input id="newMemberName" placeholder="Add someone new…"><button type="button" class="btn small ghost" data-click="addMember">Add</button></div>
       ${'started' in (D().people[0] || {}) ? field({ k: 'started', label: 'Began on (optional)', type: 'date', value: p.started, hint: 'For a new family, the wedding day. Before it, replays show everyone with the family they grew up in. Kids join on their birthday.' }) : ''}
@@ -3635,7 +3663,7 @@ function missingInfo() {
   g.push({ title: 'Places with no map spot', items: D().places.filter(p => !parseLL(p.latlong)).map(p => ({ label: p.place, sub: '', click: 'editPlace', arg: p.place })) });
   g.push({ title: 'Family with an empty home ledger', items: X().family.filter(p => !homesLived(p.id).length).map(p => ({ label: p.name, sub: 'Add where they lived', click: 'person', arg: p.id })) });
   g.push({ title: 'People with no photo', items: companions(S.focus).filter(c => !P0(c.id).photo && P0(c.id).kind !== 'group').map(c => ({ label: P0(c.id).name, sub: `${fmt(c.miles)} mi together`, click: 'person', arg: c.id })) });
-  return g.filter(x => x.items.length);
+  return g.map(x => Object.assign(x, { items: x.items.filter(i => may(i.click === 'trip' ? 'editTrip' : i.click === 'person' ? 'editPerson' : i.click, i.arg)) })).filter(x => x.items.length);
 }
 // The ☰ menu: four entries, each its own page
 function moreSheet() {
@@ -3649,8 +3677,8 @@ function fixSheet() {
   openSheet('Things to fix', () => { const miss = missingInfo(); return `
     ${miss.map(x => `<details class="card"><summary><b>${esc(x.title)}</b> <span class="muted small">(${x.items.length})</span></summary><div class="list">${x.items.slice(0, 80).map(i => `<div class="item tap" data-click="${i.click}" data-arg="${esc(i.arg)}"><div class="grow"><div class="t">${esc(i.label)}</div><div class="s">${esc(i.sub)}</div></div>›</div>`).join('')}</div></details>`).join('') || '<div class="card empty">Nothing missing. Nice.</div>'}
     ${isAdmin() ? profileGapsCard() : ''}
-    ${spotsToPlace().length ? `<div class="section"><h3>Spots</h3></div><div class="card"><p class="small muted">${spotsToPlace().length} spots (like a church or a friend's house) are still sitting on their town's pin. This looks each one up on the map and moves it there; ones it can't find stay put.</p><button class="btn small" data-click="placeSpots">Put spots on the map</button></div>` : ''}
-    <div class="section"><h3>Places</h3><span class="kicker">${D().places.length}</span></div><div class="card row between"><span class="small muted">Fix, merge, add or delete places.</span><button class="btn small" data-click="places">Manage places</button></div>`; });
+    ${isAdmin() && spotsToPlace().length ? `<div class="section"><h3>Spots</h3></div><div class="card"><p class="small muted">${spotsToPlace().length} spots (like a church or a friend's house) are still sitting on their town's pin. This looks each one up on the map and moves it there; ones it can't find stay put.</p><button class="btn small" data-click="placeSpots">Put spots on the map</button></div>` : ''}
+    ${isAdmin() ? `<div class="section"><h3>Places</h3><span class="kicker">${D().places.length}</span></div><div class="card row between"><span class="small muted">Fix, merge, add or delete places.</span><button class="btn small" data-click="places">Manage places</button></div>` : ''}`; });
 }
 function backupSheet() {
   openSheet('Backups', () => `
@@ -3766,7 +3794,7 @@ function pinToPlace(id) {
 
 // ------------------------------------------------------------------ add menu & actions
 function addMenu() {
-  const cur = F().current;
+  const cur = F().current && mayTrip(F().current.id) ? F().current : null;
   openSheet('Add', `<div class="list">${[['storyBox', '🗣', 'Tell a trip', 'Type the stops while someone talks, and watch the map'], ['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next place on ' + cur.name, 'Where you went next, and how you got there', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add your travel out and your travel back'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place'], ['photoFolder', '🖼', 'A folder of photos', 'Hundreds at once, sorted into trips by date and GPS']]
     .map(([c, e, t, s, a]) => `<div class="item tap" data-click="${c}" ${a ? `data-arg="${esc(a)}"` : ''} data-fresh="1"><span style="font-size:24px;width:34px;text-align:center">${e}</span><div class="grow"><div class="t">${esc(t)}</div><div class="s">${s}</div></div></div>`).join('')}</div>
     <div class="row wrap small" style="gap:12px;margin-top:12px">${cur ? '<a href="#" data-click="newTrip" data-fresh="1">+ Another trip</a>' : ''}<a href="#" data-click="newSummit" data-fresh="1">+ Summit</a><a href="#" data-click="newLeg" data-fresh="1">+ Flight or drive</a><a href="#" data-click="newStay" data-fresh="1">+ Night</a><a href="#" data-click="newPerson" data-fresh="1">+ Person</a><a href="#" data-click="newPlace" data-fresh="1">+ Place</a></div>`);
@@ -3989,7 +4017,7 @@ async function saveTold() {
   await save('trips', trip); await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
   // homes: the one typed here, when they had none, and the new one if they moved
   const homes = (told.keepHome && told.from && start ? toldHomeless(day0).map(p => ({ person_id: p, from_date: day0, place: start.value })) : [])
-    .concat(end === 'moved' ? who.filter(p => homeOn(d, p) !== cur.value).map(p => ({ person_id: p, from_date: addDays(day0, nights - (rows[rows.length - 1].nights || 0)), place: cur.value })) : []).map(h => ({ id: newId(), ...h }));
+    .concat(end === 'moved' ? who.filter(p => homeOn(d, p) !== cur.value).map(p => ({ person_id: p, from_date: addDays(day0, nights - (rows[rows.length - 1].nights || 0)), place: cur.value })) : []).filter(h => mayPerson(h.person_id)).map(h => ({ id: newId(), ...h }));
   if (homes.length) await saveMany('homes', homes);
   told = null; toldRows = []; try { localStorage.removeItem(TOLD_KEY); } catch (e) {}
   toast(`Made ${trip.name}: ${rides(legs)}${legs.length ? ', ' : ''}${nights} night${nights === 1 ? '' : 's'}`); closeAll(); refresh(); tripDetail(tid); askTrip(tid, true);
@@ -4044,7 +4072,7 @@ async function saveAsk(replay) {
   if (a.door.trim()) { await saveDoor(guessDay(t.id), a.door); a.door = ''; n++; }
   if (a.type) { await save('trips', { id: t.id, name: t.name, trip_type: a.type }); a.type = ''; n++; }
   if (a.story.trim()) { await save('stories', { id: newId(), date: t.start_date || null, title: p ? `${p.name} on ${t.name}` : t.name, body: a.story.trim(), trip_id: t.id, place: t.place || null, people: p ? [p.id] : [], author: p ? p.id : me || null }); a.story = ''; n++; }
-  if ((n || a.photos || a.fresh) && p && p.id !== me && canTalk() && p.talked !== S.today) await save('people', { id: p.id, name: p.name, talked: S.today });
+  if ((n || a.photos || a.fresh) && p && p.id !== me && canTalk() && mayPerson(p.id) && p.talked !== S.today) await save('people', { id: p.id, name: p.name, talked: S.today });
   asked = null; if (n) toast('Saved'); closeSheet(); refresh(); if (replay) playTrip(t.id);
 }
 // family old enough to ask, except whoever is signed in
@@ -4052,6 +4080,7 @@ const interviewees = () => D().people.filter(p => p.kind === 'family' && X().see
   .map(p => ({ person: p, trips: person(p.id).trips, homes: homesLived(p.id), today: S.today }));
 const askList = r => personAsks(r);
 function interviewCard() {
+  if (!isAdmin()) return '';
   const rows = interviewOrder(interviewees()); if (!rows.length) return '';
   const next = rows[0], first = askList(next)[0], left = rows.filter(r => !r.person.talked).length;
   return `<div class="card row between tap" data-click="interviews" style="gap:12px">${avatar(next.person, 44)}<div class="grow"><b>Who to interview</b><div class="small muted">Next: ${esc(next.person.name)}${first ? `. "${esc(first)}"` : ''}${canTalk() ? ` ${left ? `${left} of ${rows.length} not talked to yet.` : 'Everyone has been talked to.'}` : ''}</div></div><span class="icon">›</span></div>`;
@@ -4108,7 +4137,7 @@ const ACTIONS = {
     if (cb) cb.checked = true; else $('#memberPick').insertAdjacentHTML('beforeend', `<label>${avatar(p, 24)}<input type="checkbox" name="members" value="${esc(p.id)}" checked>${esc(p.name)}</label>`);
     inp.value = '';
   }), addPickPerson: () => submit(addPickPerson), newHome: a => homeForm(a || S.focus), editHome: a => homeForm(null, a), copyHomes: a => copyHomesForm(a),
-  addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current || {}).id || null, people: [] }).then(refresh)),
+  addPhotos: a => pickFiles(true, files => uploadPhotos(files, { trip_id: a || (F().current && mayTrip(F().current.id) ? F().current.id : null), people: [] }).then(refresh)),
   photosAtPlace: a => pickFiles(true, files => uploadPhotos(files, { place: a }).then(refresh)),
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
   mapTrip: a => { closeAll(); mapOpts.photos = false; mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
@@ -4155,12 +4184,13 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-click]'); if (!el) return;
   e.preventDefault();
   if (el.dataset.fresh) { sheetStack.length = 0; showSheet(); }
+  if (!may(el.dataset.click, el.dataset.arg)) return toast(NOT_YOURS, true);
   const fn = ACTIONS[el.dataset.click]; if (fn) fn(el.dataset.arg, el);
 });
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.group) tickGroup(el);
-  if (el.dataset.change === 'side') setSide(el.value);
+  if (el.dataset.change === 'side' && seesAll()) setSide(el.value);
   if (el.dataset.change === 'pack') submit(async () => {
     const ex = D().packing_checks.find(c => c.trip_id === el.dataset.trip && c.item_id === el.dataset.item);
     if (el.checked && !ex) await save('packing_checks', { id: newId(), trip_id: el.dataset.trip, item_id: el.dataset.item });

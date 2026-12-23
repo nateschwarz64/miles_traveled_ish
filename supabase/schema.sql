@@ -1,6 +1,6 @@
 -- Miles Traveled: database schema for Supabase.
 -- Run this once in Supabase → SQL Editor, then run seed.sql.
--- Everyone whose email is on a row in "people" can sign in and see/edit the family's data.
+-- Everyone whose email is on a row in "people" can sign in. "Who sees and changes what" below says what they get.
 
 create table if not exists people (
   id text primary key default substr(md5(random()::text), 1, 10),
@@ -194,70 +194,132 @@ language sql stable security definer set search_path = public as $$
   select exists (select 1 from people where lower(email) = lower(auth.jwt() ->> 'email'));
 $$;
 
-alter table people enable row level security;
-drop policy if exists family_all on people;
-create policy family_all on people for all to authenticated using (is_member()) with check (is_member());
-alter table homes enable row level security;
-drop policy if exists family_all on homes;
-create policy family_all on homes for all to authenticated using (is_member()) with check (is_member());
-alter table countries enable row level security;
-drop policy if exists family_all on countries;
-create policy family_all on countries for all to authenticated using (is_member()) with check (is_member());
-alter table places enable row level security;
-drop policy if exists family_all on places;
-create policy family_all on places for all to authenticated using (is_member()) with check (is_member());
-alter table airports enable row level security;
-drop policy if exists family_all on airports;
-create policy family_all on airports for all to authenticated using (is_member()) with check (is_member());
-alter table trips enable row level security;
-drop policy if exists family_all on trips;
-create policy family_all on trips for all to authenticated using (is_member()) with check (is_member());
-alter table legs enable row level security;
-drop policy if exists family_all on legs;
-create policy family_all on legs for all to authenticated using (is_member()) with check (is_member());
-alter table stays enable row level security;
-drop policy if exists family_all on stays;
-create policy family_all on stays for all to authenticated using (is_member()) with check (is_member());
-alter table stories enable row level security;
-drop policy if exists family_all on stories;
-create policy family_all on stories for all to authenticated using (is_member()) with check (is_member());
-alter table photos enable row level security;
-drop policy if exists family_all on photos;
-create policy family_all on photos for all to authenticated using (is_member()) with check (is_member());
-alter table documents enable row level security;
-drop policy if exists family_all on documents;
-create policy family_all on documents for all to authenticated using (is_member()) with check (is_member());
-alter table wishes enable row level security;
-drop policy if exists family_all on wishes;
-create policy family_all on wishes for all to authenticated using (is_member()) with check (is_member());
-alter table packing enable row level security;
-drop policy if exists family_all on packing;
-create policy family_all on packing for all to authenticated using (is_member()) with check (is_member());
-alter table packing_checks enable row level security;
-drop policy if exists family_all on packing_checks;
-create policy family_all on packing_checks for all to authenticated using (is_member()) with check (is_member());
-alter table layers enable row level security;
-drop policy if exists family_all on layers;
-create policy family_all on layers for all to authenticated using (is_member()) with check (is_member());
-alter table pins enable row level security;
-drop policy if exists family_all on pins;
-create policy family_all on pins for all to authenticated using (is_member()) with check (is_member());
-alter table summits enable row level security;
-drop policy if exists family_all on summits;
-create policy family_all on summits for all to authenticated using (is_member()) with check (is_member());
-alter table app_settings enable row level security;
-drop policy if exists family_all on app_settings;
-create policy family_all on app_settings for all to authenticated using (is_member()) with check (is_member());
-alter table routes enable row level security;
-drop policy if exists family_all on routes;
-create policy family_all on routes for all to authenticated using (is_member()) with check (is_member());
-
--- Only admins can change a sign-in email, an admin mark or a side of the family, or delete a person (update 63).
 create or replace function is_admin() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from people where admin and lower(email) = lower(auth.jwt() ->> 'email'));
 $$;
 
+-- Who sees and changes what (update 69).
+--   Seeing:   admins and anyone marked "both sides" see everything. Everyone else sees their own side of the family:
+--             the people on it, and every trip that someone on their side (or on both sides) was on.
+--   Changing: admins change everything. Everyone else changes only their own household: its people and homes, and
+--             trips that someone in the household was on. Deleting a whole trip needs everyone on it to be household.
+--   A household is the smallest family group someone is in, the same way the app groups faces under "View as".
+-- These look things up on behalf of whoever is signed in, and only ever answer about that person.
+create or replace function my_person() returns people
+language sql stable security definer set search_path = public as $$
+  select p from people p where lower(p.email) = lower(auth.jwt() ->> 'email') limit 1;
+$$;
+
+create or replace function sees_all() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select coalesce(m.admin, false) or m.side = 'both' from my_person() m), false);
+$$;
+
+-- everyone in my household, me included
+create or replace function my_household() returns text[]
+language sql stable security definer set search_path = public as $$
+  with me as (select id from my_person() where id is not null),
+  groups as (
+    select g.id, g.name, array_agg(p.id) as fam from people g join people p on p.id = any(g.members) and p.kind = 'family'
+    where g.kind = 'group' and (g.started is null or g.started <= current_date) group by g.id, g.name having count(*) >= 2),
+  smallest as (
+    select distinct on (m.id) m.id as person, g.id as grp from people m join groups g on m.id = any(g.fam)
+    where m.kind = 'family' order by m.id, cardinality(g.fam), g.name)
+  select coalesce(array_agg(distinct x), '{}') from (
+    select id as x from me
+    union select s.person from smallest s where s.grp = (select grp from smallest where person = (select id from me))) y;
+$$;
+
+-- people whose trips I see
+create or replace function my_side() returns text[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(p.id), '{}') from people p, my_person() m
+  where m.id is not null and p.kind <> 'group' and ((select sees_all()) or coalesce(p.side, '1') in (coalesce(m.side, '1'), 'both') or p.id = any((select my_household())::text[]));
+$$;
+
+create or replace function my_trips() returns text[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(t.id), '{}') from trips t where t.people && (select my_side())::text[];
+$$;
+
+create or replace function my_edit_trips() returns text[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(t.id), '{}') from trips t where t.people && (select my_household())::text[];
+$$;
+
+-- names I need: my side, plus whoever was along on a trip I see, plus groups any of them are in
+create or replace function my_people() returns text[]
+language sql stable security definer set search_path = public as $$
+  with t as (select unnest(my_trips()) as id),
+  who as (
+    select unnest(my_side()) as p
+    union select unnest(x.people || coalesce(x.groups, '{}')) from trips x join t using (id)
+    union select unnest(l.people) from legs l join t on t.id = l.trip_id
+    union select unnest(s.people) from stays s join t on t.id = s.trip_id
+    union select unnest(m.people) from summits m join t on t.id = m.trip_id
+    union select unnest(h.people) from photos h join t on t.id = h.trip_id
+    union select unnest(o.people || o.author) from stories o join t on t.id = o.trip_id)
+  select coalesce(array_agg(distinct p.id), '{}') from people p
+  where p.id in (select w.p from who w) or (p.kind = 'group' and p.members && (select my_side())::text[]);
+$$;
+
+do $$ declare f text; begin
+  foreach f in array array['my_person','sees_all','my_household','my_side','my_trips','my_edit_trips','my_people'] loop
+    execute format('revoke all on function %I() from public, anon', f);
+    execute format('grant execute on function %I() to authenticated', f);
+  end loop;
+end $$;
+
+-- Every table: "see" says which rows you can read, "edit" which you can add, change and delete.
+-- The (select ...) around each lookup makes the database work it out once per request, not once per row.
+do $$ declare t text; begin
+  foreach t in array array['people','homes','countries','places','airports','trips','legs','stays','summits','stories','photos',
+    'documents','wishes','packing','packing_checks','layers','pins','app_settings','routes'] loop
+    execute format('alter table %I enable row level security', t);
+    execute format('drop policy if exists family_all on %I', t);
+    execute format('drop policy if exists see on %I', t);
+    execute format('drop policy if exists edit on %I', t);
+    execute format('drop policy if exists add_new on %I', t);
+    execute format('drop policy if exists change on %I', t);
+    execute format('drop policy if exists take_out on %I', t);
+    execute format('drop policy if exists admin_all on %I', t);
+    execute format('create policy admin_all on %I for all to authenticated using ((select is_admin())) with check ((select is_admin()))', t);
+  end loop;
+  -- shared lists: everyone reads them and can add to them (a new town, a new road), only admins change what's there
+  foreach t in array array['countries','places','airports','routes','packing','app_settings'] loop
+    execute format('create policy see on %I for select to authenticated using ((select is_member()))', t);
+  end loop;
+  foreach t in array array['places','airports','routes'] loop
+    execute format('create policy add_new on %I for insert to authenticated with check ((select is_member()))', t);
+  end loop;
+  -- what belongs to a trip goes with the trip
+  foreach t in array array['legs','stays','summits','stories','photos'] loop
+    execute format('create policy see on %I for select to authenticated using ((select sees_all()) or trip_id = any((select my_trips())::text[]) or (trip_id is null and people && (select my_side())::text[]))', t);
+    execute format('create policy edit on %I for all to authenticated using (trip_id = any((select my_edit_trips())::text[]) or (trip_id is null and people && (select my_household())::text[]))
+      with check (trip_id = any((select my_edit_trips())::text[]) or (trip_id is null and people && (select my_household())::text[]))', t);
+  end loop;
+end $$;
+
+create policy see on trips for select to authenticated using ((select sees_all()) or people && (select my_side())::text[]);
+create policy add_new on trips for insert to authenticated with check (people && (select my_household())::text[]);
+create policy change on trips for update to authenticated using (people && (select my_household())::text[]) with check (people && (select my_household())::text[]);
+create policy take_out on trips for delete to authenticated using (people <> '{}' and people <@ (select my_household())::text[]);
+
+-- people: anyone can add a travel companion; family, groups, emails and sides are for admins (guard_people below)
+create policy see on people for select to authenticated
+  using ((select sees_all()) or id = any((select my_people())::text[]) or (kind = 'person' and side = (select m.side from my_person() m)));
+create policy add_new on people for insert to authenticated with check (id = any((select my_household())::text[]) or (kind = 'person' and (select is_member())));
+create policy change on people for update to authenticated using (id = any((select my_household())::text[])) with check (id = any((select my_household())::text[]));
+
+create policy see on homes for select to authenticated using ((select sees_all()) or person_id = any((select my_side())::text[]));
+create policy edit on homes for all to authenticated using (person_id = any((select my_household())::text[])) with check (person_id = any((select my_household())::text[]));
+create policy see on wishes for select to authenticated using ((select sees_all()) or person_id = any((select my_side())::text[]));
+create policy edit on wishes for all to authenticated using (person_id = any((select my_household())::text[])) with check (person_id = any((select my_household())::text[]));
+create policy edit on documents for all to authenticated using (person_id = any((select my_household())::text[])) with check (person_id = any((select my_household())::text[]));
+create policy edit on packing_checks for all to authenticated using (trip_id = any((select my_edit_trips())::text[])) with check (trip_id = any((select my_edit_trips())::text[]));
+
+-- Only admins can change a sign-in email, an admin mark or a side of the family, or delete a person (update 63).
 create or replace function guard_people() returns trigger
 language plpgsql set search_path = public as $$
 begin
@@ -270,17 +332,20 @@ begin
   end if;
   if tg_op = 'INSERT' then
     -- the app saves with "add or update"; when the person already exists, the update check below decides
-    if exists (select 1 from people where id = new.id) then return new; end if;
-    if coalesce(new.admin, false) or nullif(new.email, '') is not null or new.side = 'both' then
-      raise exception 'Only an admin can invite someone or let them see both sides.' using errcode = '42501';
+    if new.id = any(my_people()) then return new; end if;
+    if coalesce(new.admin, false) or nullif(new.email, '') is not null or new.side = 'both' or new.kind <> 'person' then
+      raise exception 'Only an admin can add family or a group, or invite someone.' using errcode = '42501';
     end if;
+    new.side := (select case when m.side = '2' then '2' else '1' end from my_person() m);   -- a companion belongs to the side of whoever adds them
     return new;
   end if;
   if new.id is distinct from old.id
+     or new.kind is distinct from old.kind
+     or new.members is distinct from old.members
      or coalesce(new.admin, false) is distinct from coalesce(old.admin, false)
      or nullif(new.email, '') is distinct from nullif(old.email, '')
      or new.side is distinct from old.side then
-    raise exception 'Only an admin can change a sign-in email, an admin or a side of the family.' using errcode = '42501';
+    raise exception 'Only an admin can change a sign-in email, an admin, a group or a side of the family.' using errcode = '42501';
   end if;
   return new;
 end $$;
@@ -291,6 +356,19 @@ create trigger guard_people before insert or update or delete on people
 
 -- Private bucket for photos and faces.
 insert into storage.buckets (id, name, public) values ('photos', 'photos', false) on conflict (id) do nothing;
+-- Photo files: you can open a file when you can see the photo (or the face) it belongs to, or you added it yourself.
 drop policy if exists family_photos on storage.objects;
-create policy family_photos on storage.objects for all to authenticated
-  using (bucket_id = 'photos' and is_member()) with check (bucket_id = 'photos' and is_member());
+drop policy if exists photos_see on storage.objects;
+drop policy if exists photos_add on storage.objects;
+drop policy if exists photos_change on storage.objects;
+drop policy if exists photos_remove on storage.objects;
+create policy photos_see on storage.objects for select to authenticated using (bucket_id = 'photos' and (
+  (select sees_all()) or ((select is_member()) and owner_id = (select auth.uid())::text)
+  or name in (select p.path from public.photos p) or name in (select f.photo from public.people f where f.photo is not null)));
+create policy photos_add on storage.objects for insert to authenticated with check (bucket_id = 'photos' and (select is_member()));
+create policy photos_change on storage.objects for update to authenticated
+  using (bucket_id = 'photos' and ((select is_admin()) or ((select is_member()) and owner_id = (select auth.uid())::text)))
+  with check (bucket_id = 'photos' and ((select is_admin()) or ((select is_member()) and owner_id = (select auth.uid())::text)));
+create policy photos_remove on storage.objects for delete to authenticated using (bucket_id = 'photos' and (
+  (select is_admin()) or ((select is_member()) and (owner_id = (select auth.uid())::text
+  or name in (select p.path from public.photos p where p.trip_id = any((select my_edit_trips())::text[]))))));

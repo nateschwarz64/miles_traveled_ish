@@ -51,13 +51,21 @@ In Supabase, go to **Authentication → URL Configuration**. Set **Site URL** to
    - Android: menu → Install app.
 
 ## Adding your family
-1. Go to **People**, tap someone (or tap **+ Person**), then tap **Edit**.
-2. Set "Who they are" to **Family** and enter their email. They can now sign in, and everyone in the family sees and edits the same trips.
-3. Tap **📷 Add photo** to give anyone a face. Faces show up in the people race, on trips, on stories and in Wrapped.
-4. On a family member's page, **Add them to those stays** copies your nights on trips you took together, so their map and stats fill in.
-5. The avatars at the top let you switch whose travel you're looking at.
+1. Open **☰ Menu → People and groups**, tap **+ Person** (or **Edit** on someone), and set "This is" to **Family**.
+2. Pick their side of the family and enter their email. They can sign in with it from then on.
+3. Put them in a group with the people they live with, like "Ann's family". That group is their household.
+4. Tap **📷 Add photo** to give anyone a face. Faces show up in the people race, on trips, on stories and in Wrapped.
 
-Mark someone as family only if they should see everything. Companions and teams don't need an email.
+Who can do what (the database enforces this, see "Who sees and changes what" in `supabase/schema.sql`):
+
+| | Sees | Changes |
+|---|---|---|
+| Admins | Everything | Everything |
+| Family marked "Both sides" | Everything | Their household's people, homes and trips |
+| Other family | Their side: its people, and trips someone on that side (or on both sides) was on | Their household's people, homes and trips |
+| Anyone else who signs in | Nothing | Nothing |
+
+A household's trips are the ones somebody in it was on. Deleting a whole trip needs everyone on it to be from the household. Places, groups, emails and backups are for admins. On a new install, mark yourself first: `update people set admin = true where email = 'you@example.com';`
 
 ## What's in it
 
