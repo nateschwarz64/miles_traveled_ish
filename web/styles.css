@@ -237,7 +237,7 @@ body.map-fs { overflow: hidden; }
 .map-who.folded .seg, .map-who.folded .who-chips { display: none; }
 .map-who .seg { margin: 0; }
 .map-who .who-chips { max-height: 118px; overflow-y: auto; }
-@media (max-width: 640px) { .map-who { right: 84px; } .map-who .who-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; } }
+@media (max-width: 640px) { .map-who { right: 84px; } .map-who .od-word { display: none; } .map-who .who-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; } }
 @media (min-width: 900px) { .map-who { right: auto; width: min(620px, calc(100% - 20px)); } }
 @media (min-width: 1200px) { #mapWrap.fullscreen .map-who { width: 900px; padding: 16px 20px; } #mapWrap.fullscreen .map-who .row b { font-size: 28px; } #mapWrap.fullscreen .map-who .row span { font-size: 19px; } #mapWrap.fullscreen .who-chip, #mapWrap.fullscreen .map-who .btn, #mapWrap.fullscreen .map-who .seg button { font-size: 19px; } }
 .show-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .show-filters select { width: auto; flex: 1 1 140px; }

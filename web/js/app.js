@@ -264,7 +264,7 @@ function renderHome() {
     </div>
     <button class="hero" data-click="imHere"><b>📍 I'm here</b><span>Log tonight's place from your location${P.current ? ' · ' + esc(P.current.name) : ''}</span></button>
     <div class="cta">
-      <button data-click="replayMenu"><b>▶ Replay</b><span>Trips with photos, the family together, or any date</span></button>
+      <button data-click="replayMenu"><b>▶ Replay</b><span>Fast, or slowly with photos</span></button>
       <button data-click="wrapped" data-arg="${lastYear}"><b>✨ ${lastYear} Wrapped</b><span>Your year, one tap at a time</span></button>
     </div>
     ${P.current ? `<div class="section"><h2>On a trip right now</h2></div>${tripCard(P.current)}` : ''}
@@ -2982,20 +2982,23 @@ function lifeTripSelect(list, at) {
   return `<select class="life-pick">${years.map(y => `<optgroup label="${y}">${list.map((x, i) => x.d0.slice(0, 4) === y ? `<option value="${i}" ${i === at ? 'selected' : ''}>${esc(niceDate(x.d0, false))} · ${esc(x.t.name)}${x.photos ? ' · 📷 ' + x.photos : ''}</option>` : '').join('')}</optgroup>`).join('')}</select>`;
 }
 // the opening screen: pick up where you left off, start over, or start at any trip
+// On the map with several names on, it plays their trips (together, or everyone's) and doesn't keep a place.
 function lifeReplay() {
-  const list = lifeTrips(); if (!list.length) return toast('Add some trips with dates to replay.', true);
-  const saved = lifeSaved(), at = list.findIndex(x => x.t.id === saved.trip), photos = sum(list, x => x.photos);
+  const ids = UI.page === 'map' ? whoOn() : [S.focus], group = ids.length > 1, apart = group && mapOpts.apart;
+  const list = group ? playable(tripsOf(ids, apart)) : lifeTrips();
+  if (!list.length) return toast(group && !apart ? 'No dated trips together to replay yet.' : 'Add some trips with dates to replay.', true);
+  const saved = lifeSaved(), at = group ? -1 : list.findIndex(x => x.t.id === saved.trip), photos = sum(list, x => x.photos);
   const box = $('#wrapped'); box.classList.remove('hidden', 'life');
   box.style.background = 'radial-gradient(120% 90% at 20% 10%, #1f2a44, #0d1018)';
-  box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="slide life-start"><div class="k">With photos</div><div class="mid">Every trip, start to finish</div>
-    <p>${fmt(list.length)} trips from ${yearOf(list[0].d0)} to ${yearOf(list[list.length - 1].d1)}, each one played like "Replay this trip"${photos ? `, with ${fmt(photos)} photo${photos === 1 ? '' : 's'} along the way` : ''}. It takes a while. Pause any time, and next time it picks up where you left off.</p>
+  box.innerHTML = `<button class="icon x" data-w="close">✕</button><div class="slide life-start"><div class="k">${esc(whoWords(ids))}, with photos</div><div class="mid">${group && !apart ? 'Every trip together' : 'Every trip'}, start to finish</div>
+    <p>${list.length === 1 ? '1 trip' : `${fmt(list.length)} trips from ${yearOf(list[0].d0)} to ${yearOf(list[list.length - 1].d1)}`}, ${list.length === 1 ? 'played' : 'each one played'} like "Replay this trip"${photos ? `, with ${fmt(photos)} photo${photos === 1 ? '' : 's'} along the way` : ''}. It takes a while. Pause any time${group ? '' : ', and next time it picks up where you left off'}.</p>
     <div class="life-go">${at > 0 ? `<button class="btn gold" data-life="${at}">▶ Pick up at ${esc(list[at].t.name)} <span>${yearOf(list[at].d0)}</span></button>` : ''}
     <button class="btn ${at > 0 ? 'ghost' : 'gold'}" data-life="0">${at > 0 ? '↺ Start from the beginning' : '▶ Start from the beginning'}</button>
     <label>Or start at ${lifeTripSelect(list, Math.max(0, at))}</label><button class="btn ghost" data-life="pick">Start there</button></div></div>`;
   box.onclick = e => {
     if (e.target.closest('[data-w=close]')) { box.classList.add('hidden'); box.onclick = null; return; }
     const b = e.target.closest('[data-life]'); if (!b) return;
-    playLife(list, b.dataset.life === 'pick' ? Number(box.querySelector('.life-pick').value) : Number(b.dataset.life));
+    playLife(list, b.dataset.life === 'pick' ? Number(box.querySelector('.life-pick').value) : Number(b.dataset.life), group);
   };
 }
 // show: a few trips picked for tonight, so it neither uses nor moves the place kept in the whole-life replay
@@ -3052,17 +3055,19 @@ async function playLife(list, start, show = false) {
   box.onclick = e => { if (e.target.closest('[data-w=close]')) close(); };
 }
 
-// ------------------------------------------------------------------ REPLAY (one button, four choices)
+// ------------------------------------------------------------------ REPLAY (one button, two speeds)
+// Replay plays whoever is picked: one name, or the names turned on at the bottom of the map. Fast is the map
+// time-lapse; slow plays each trip like "Replay this trip", with its photos. "Pick a date" is its own button on the map.
 function replayMenu() {
   if (UI.page !== 'map') resetWho();
-  const saved = lifeSaved(), at = saved.trip && X().trip[saved.trip], ids = whoOn(), n = ids.length, names = esc(whoWords(ids)), trips = tripsOf(ids, mapOpts.apart).length, words = countWords(trips, n, mapOpts.apart);
+  const ids = whoOn(), n = ids.length, names = esc(whoWords(ids)), apart = n > 1 && mapOpts.apart, words = countWords(tripsOf(ids, apart).length, n, apart);
+  const list = n > 1 ? playable(tripsOf(ids, apart)) : lifeTrips(), saved = lifeSaved(), at = n === 1 && list.find(x => x.t.id === saved.trip);
+  const photos = sum(list, x => x.photos);
   const row = (click, icon, t, sub) => `<div class="item tap" data-click="${click}"><span style="font-size:28px;width:40px;text-align:center">${icon}</span><div class="grow"><div class="t" style="font-size:17px">${t}</div><div class="s">${sub}</div></div>›</div>`;
-  openSheet(n > 1 ? `Replay ${whoWords(ids)}` : 'Replay', () => `<div class="list">
-    ${row('pickShow', '🎬', 'Trips, with photos', `${names}: ${words}. Play one, or pick a few for tonight`)}
-    ${n > 1 ? row('replayWho', '👣', mapOpts.apart ? 'All their trips, on one map' : 'Their trips together, on one map', `${names} moving as names on the map, in order`) : row('replay', '⚡', 'Every trip, fast', `${names}'s flights and drives, in order, on the map`)}
-    ${X().family.length > 1 ? row('familyReplay', '👨‍👩‍👧', 'The whole family', 'Everyone moving on one map, year by year') : ''}
-    ${row('onDate', '📅', 'Pick a date', X().family.length > 1 ? 'Where everyone was that night' : 'Where you were that night')}</div>
-    <div class="row wrap small" style="gap:14px;margin-top:14px"><a href="#" data-click="lifeReplay">${at ? `Every trip with photos (you stopped at ${esc(at.name)})` : `All of ${esc(firstName(viewId()))}'s trips with photos, start to finish`}</a><a href="#" data-click="whereWasI">${esc(firstName(viewId()))} night by night</a></div>`);
+  openSheet(`Replay ${whoWords(ids)}`, () => `<div class="small muted" style="margin:-4px 0 10px">${words}${n > 1 ? (apart ? ' between them' : '') : ''}</div><div class="list">
+    ${row(n > 1 ? 'replayWho' : 'replay', '⚡', 'Fast', n > 1 ? `${names} moving on the map together, ${apart ? 'all their trips' : 'only the trips they took together'}` : `${names}'s flights and drives, one after another, on the map`)}
+    ${row('lifeReplay', '🐢', 'Slow, with photos', `Each trip played start to finish${photos ? `, with ${fmt(photos)} photo${photos === 1 ? '' : 's'}` : ''}${at ? `. You stopped at ${esc(at.t.name)}` : ''}`)}</div>
+    <div class="row wrap small" style="gap:14px;margin-top:14px"><a href="#" data-click="pickShow">Pick a few trips to play</a>${n === 1 ? `<a href="#" data-click="whereWasI">${names} night by night</a>` : ''}</div>`);
 }
 // Tonight's show: filter by who was there and when, tick some trips, and they play back to back, oldest first
 const showOpts = { anyone: false, year: '', photos: true, picked: new Set() };
@@ -3213,7 +3218,7 @@ function renderWhoBar() {
   const n = V.trips.filter(t => mapInYear(t.start_date) || mapInYear(t.end_date)).length;
   bar.className = 'map-who' + (whoFolded ? ' folded' : '');
   bar.innerHTML = `<div class="row"><div class="grow"><b>${esc(whoWords(V.ids))}</b><span>${countWords(n, V.ids.length, V.apart)}${mapOpts.year === 'All' ? '' : ` in ${esc(mapOpts.year)}`}</span></div>
-      <button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="icon small" data-fold title="Show or hide the names" aria-label="Show or hide the names">${whoFolded ? '▴' : '▾'}</button></div>
+      <button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="btn small" data-click="onDate" title="Where everyone was on any date">📅<span class="od-word"> Pick a date</span></button><button class="icon small" data-fold title="Show or hide the names" aria-label="Show or hide the names">${whoFolded ? '▴' : '▾'}</button></div>
     ${V.many ? `<div class="seg">${[['', 'Together'], ['1', "Everyone's trips"]].map(([v, l]) => `<button class="${V.apart === !!v ? 'on' : ''}" data-apart="${v}">${l}</button>`).join('')}</div>` : ''}
     <div class="who-chips">${whoChips(V.ids)}</div>`;
   if (row) bar.querySelector('.who-chips').scrollLeft = at;
@@ -3236,7 +3241,7 @@ function renderMap(fit) {
   const years = uniq(V.nights.map(n => n.d.slice(0, 4))).sort().reverse();
   panel.className = 'map-panel' + (mapOpts.panelOpen ? '' : ' min');
   panel.innerHTML = `<div class="row between">${mapModeSeg()}<button class="icon small" data-click="mapPanel">${mapOpts.panelOpen ? '–' : '☰'}</button></div><div class="body">
-    ${X().family.length < 2 ? '<button class="btn small gold" style="width:100%;margin:6px 0" data-click="replayMenu">▶ Replay</button>' : ''}
+    ${X().family.length < 2 ? '<div class="row" style="gap:6px;margin:6px 0"><button class="btn small gold grow" data-click="replayMenu">▶ Replay</button><button class="btn small grow" data-click="onDate">📅 Pick a date</button></div>' : ''}
     ${V.apart ? '' : `<label><input type="checkbox" data-map="slept" ${mapOpts.slept ? 'checked' : ''}> Where ${V.many ? 'they' : S.me && V.ids[0] === S.me.id ? 'I' : esc(firstName(V.ids[0]))} slept</label>`}
     <label><input type="checkbox" data-map="routes" ${mapOpts.routes ? 'checked' : ''}> Flights, drives and hikes</label>
     <label><input type="checkbox" data-map="summits" ${mapOpts.summits ? 'checked' : ''}> ⛰ Summits</label>
@@ -4342,7 +4347,7 @@ const ACTIONS = {
   facePhoto: a => pickFiles(false, async files => { const blob = await shrink(files[0], 400), path = await db.upload(`faces/${a}-${Date.now()}.jpg`, blob); await save('people', Object.assign({}, X().person[a], { photo: path })); toast('Looking good'); refresh(); }),
   mapTrip: a => { closeAll(); mapOpts.photos = false; resetWho(); if (!wasOn(X().trip[a], S.focus) && tripWho(a).length) who = new Set([tripWho(a)[0]]); mapOpts.trip = a; mapOpts.year = 'All'; go('map'); setTimeout(() => drawMap(true), 120); },
   replayMenu: () => { if (sheetStack.length) closeAll(); replayMenu(); }, pickShow: () => pickShow(), showAll: () => showAll(), clearShow: () => clearShow(), playShow: () => playShow(),
-  onDate: () => { closeAll(); startOnDate(); }, familyReplay: () => { closeAll(); startGroupReplay(X().family.map(p => p.id)); }, replayWho: () => { closeAll(); replayWho(); },
+  onDate: () => { closeAll(); startOnDate(); }, replayWho: () => { closeAll(); replayWho(); },
   replay: () => { closeAll(); startReplay(); }, lifeReplay: () => { closeAll(); lifeReplay(); }, whereWasI: () => { closeAll(); startWhereWasI(); }, flyover: a => playTrip(a), playNow: a => { closeAll(); flyover(a); }, fixCheck: a => fixCheck(a), wrapped: a => wrapped(a || S.today.slice(0, 4)),
   deleteTrip: a => { if ((X().legsByTrip.get(a) || []).length || (X().staysByTrip.get(a) || []).length) return toast('Delete or move its flights, drives and stays first.', true); confirmDel('trips', a, 'this trip').then(() => closeAll()); },
   mountains: () => mountainsSheet(), newSummit: a => summitForm({ trip: a }), editSummit: a => summitForm({ id: a }), newSummitPeak: a => summitForm({ prefill: { peak: a } }),
