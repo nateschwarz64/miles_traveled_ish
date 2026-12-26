@@ -117,7 +117,7 @@ const onHome = a => { const h = D().homes.find(x => x.id === a); return !h || ma
 const MAY = {
   editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
   dayLeg: onTrip, tripRide: onTrip, dayNight: onTrip, dayExtend: onTrip, askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
-  editLeg: onRow('legs'), tdLeg: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
+  editLeg: onRow('legs'), tdLeg: onRow('legs'), tdDelete: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
   editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'), newVoice: a => onTrip(a), deleteClip: a => { const c = D().clips.find(x => x.id === a); return !c || onTrip(c.trip_id); },
   editPerson: a => mayPerson(a) && (!isGroup(a) || isAdmin()), facePhoto: a => mayPerson(a) && (!isGroup(a) || isAdmin()), newHome: onPerson, copyHomes: onPerson, editHome: onHome, deleteHome: onHome, addWish: () => mayPerson(S.focus),
   deleteWish: a => mayPerson((D().wishes.find(w => w.id === a) || {}).person_id), shareStays: anAdmin, talkedTo: anAdmin, interviews: anAdmin, interview: anAdmin,
@@ -2413,10 +2413,25 @@ function tdHtml(t) {
     <div class="row wrap" style="gap:8px;margin-top:8px">${add(f, 'before', `＋ Leg before ${short(f.from_place)}`)}${add(z, 'after', `＋ Leg after ${short(z.to_place)}`)}</div>
     <p class="tiny muted">Tap a line to edit it, or add a flight, drive, train or bus before, between or after. Hours are on the move (miles at typical speeds) plus ${CONNECT_H} h for each same-day connection; layover nights aren't counted as hours.${t.told ? ' This day uses the time you were told instead.' : ''}</p>
     ${hasDoor() ? `<form id="doorF" class="card" style="margin-top:10px"><label for="doorH">Know the real time, door to door?</label><div class="row" style="gap:8px"><input id="doorH" class="grow" value="${t.told || ''}" placeholder="55 hours" autocomplete="off"><button class="btn small">Save</button></div><div class="tiny muted" style="margin-top:3px">It replaces the app's guess everywhere. Clear it to go back to the guess.</div></form>` : ''}
-    ${trip ? `<button class="btn ghost" style="width:100%;margin-top:8px" data-click="trip" data-arg="${esc(trip.id)}">Open ${esc(trip.name)}</button>` : ''}`;
+    ${trip ? `<button class="btn ghost" style="width:100%;margin-top:8px" data-click="trip" data-arg="${esc(trip.id)}">Open ${esc(trip.name)}</button>` : ''}
+    <button class="btn danger" style="width:100%;margin-top:8px" data-click="tdDelete" data-arg="${esc(f.id)}">🗑 Delete this travel day</button>`;
 }
 // a new leg on a travel day: "before" ends where the first leg starts; "after" starts where that leg ended, the day
 // it got there. Same trip, people and kind of travel as the leg beside it.
+// deleting a travel day removes every flight or drive in it, and the layover nights in between
+// (nights slept in transit inside the day). Where you stayed before and after is left alone.
+async function tdDelete(legId) {
+  tdIds = new Set([legId]); const t = tdFind(); if (!t) return;
+  if (!t.legs.every(mayRow)) return toast(NOT_YOURS, true);
+  const lay = (X().staysByTrip.get(t.trip_id) || []).filter(s => s.in_transit && s.arrive >= t.start && s.leave <= t.end && mayRow(s));
+  const what = `${rides(t.legs)}${lay.length ? ` and ${lay.length} layover night stay${lay.length === 1 ? '' : 's'}` : ''}`;
+  if (!confirm(`Delete this travel day (${tdWhen(t)}, ${String(t.chain.join(' → '))})? That removes ${what}. This can't be undone.`)) return;
+  await submit(async () => {
+    for (const l of t.legs) await remove('legs', l.id);
+    for (const s of lay) await remove('stays', s.id);
+    toast('Travel day deleted'); closeSheet(); refresh();
+  });
+}
 function tdLeg(arg) {
   const i = arg.lastIndexOf('|'), id = arg.slice(0, i), where = arg.slice(i + 1), l = D().legs.find(x => x.id === id); if (!l) return;
   const arr = isDate(l.end_date) && l.end_date > l.date ? l.end_date : l.date, before = where === 'before';
@@ -4323,7 +4338,7 @@ const ACTIONS = {
   go: a => { closeAll(); go(a); }, pickWho, whoSide: a => setSide(a), focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
   more: () => moreSheet(), fixSheet: () => fixSheet(), backupSheet: () => backupSheet(), accountSheet: () => accountSheet(), packingSheet: () => packingSheet(), addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
-  travelDay: a => travelDaySheet(a), tdLeg: a => tdLeg(a), tripRide: a => tripRide(a),
+  travelDay: a => travelDaySheet(a), tdLeg: a => tdLeg(a), tdDelete: a => tdDelete(a), tripRide: a => tripRide(a),
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
