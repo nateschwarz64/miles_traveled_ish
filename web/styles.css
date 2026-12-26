@@ -233,6 +233,7 @@ body.map-fs { overflow: hidden; }
 .who-chip:not([data-who]) { padding-left: 12px; } .who-chip .av { opacity: .55; }
 .who-chip[aria-pressed=true] { background: var(--c, var(--navy, #1f4e79)); border-color: var(--c, var(--navy, #1f4e79)); color: #fff; } .who-chip[aria-pressed=true] .av { opacity: 1; box-shadow: 0 0 0 2px #fff; }
 #sheet .who-chips { margin-bottom: 10px; }
+.replay-who { display: flex; flex-direction: column; gap: 8px; margin: -4px 0 10px; } .replay-who .who-chips { margin: 0; } .replay-who span.who-chip { cursor: default; }
 .map-who { position: absolute; left: 10px; right: 10px; bottom: 16px; z-index: 550; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
 .map-who.hidden, .replaying .map-who { display: none; }
 .map-who .row { gap: 8px; } .map-who .row b { display: block; font-size: 17px; line-height: 1.2; } .map-who .row span { font-size: 13px; color: var(--muted); } .map-who .grow { min-width: 0; }
