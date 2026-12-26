@@ -3115,13 +3115,13 @@ function placeOn(pid, d) {
   return h ? { place: h.place, home: true } : null;
 }
 // Everyone on any date, on one map: big names, that night's trips, and photos taken that day
-let onDateLast = null;
+let onDateLast = null; const onDateOff = new Set();   // names turned off in Pick a date (kept while the app is open)
 function startOnDate(d) {
   leavePhotoMap();
   if (UI.page !== 'map') { go('map'); setTimeout(() => startOnDate(d), 300); return; }
   stopReplay(); replayScreen();
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
-  const g = L.featureGroup().addTo(map), ids = X().family.map(p => p.id), { dotIcon, label } = pillMaker();
+  const g = L.featureGroup().addTo(map), ids = uniq(X().family.map(p => p.id).concat(whoOn())), { col, dotIcon, label } = pillMaker();
   const st = replayState = { stop: false, pills: true };
   const bar = $('#replayBar'); bar.classList.remove('hidden'); bar.classList.add('wwi', 'on-date');
   const leap = y => new Date(y, 1, 29).getMonth() === 1;
@@ -3130,7 +3130,7 @@ function startOnDate(d) {
     if (st.stop) return;
     d = onDateLast = day > S.today ? S.today : day; g.clearLayers();
     const at = {}, unknown = [];
-    ids.filter(id => hereBy(id, d)).forEach(id => { const w = placeOn(id, d), ll = w && X().ll[w.place]; if (!ll) return unknown.push(id); const k = w.place; (at[k] = at[k] || { ll, who: [], trips: new Set() }).who.push(id); if (w.trip && X().trip[w.trip]) at[k].trips.add(w.trip); });
+    ids.filter(id => !onDateOff.has(id) && hereBy(id, d)).forEach(id => { const w = placeOn(id, d), ll = w && X().ll[w.place]; if (!ll) return unknown.push(id); const k = w.place; (at[k] = at[k] || { ll, who: [], trips: new Set() }).who.push(id); if (w.trip && X().trip[w.trip]) at[k].trips.add(w.trip); });
     const spots = Object.entries(at).sort((a, b) => b[1].who.length - a[1].who.length);
     // one label each, on the copy of the world the map is about to show (the same sum fitWorld does)
     const from = spots.length ? lngWindow(spots.map(([, a]) => a.ll)).start - .006 : 0;
@@ -3143,7 +3143,10 @@ function startOnDate(d) {
     if (document.activeElement !== box || box.value > d) box.value = d;
     $('#odBody').innerHTML = `<div class="od-list">${spots.map(([place, a]) => `<div><b>${label(a.who, d, true)}</b> ${esc(place)}${[...a.trips].map(t => ` · <a href="#" data-click="trip" data-arg="${esc(t)}">${esc(X().trip[t].name)}</a>`).join('')}</div>`).join('') || '<div>Nobody has a home or a stay logged for this date.</div>'}${unknown.length ? `<div class="s">No home or stay saved: ${unknown.map(id => `<a href="#" data-click="person" data-arg="${esc(id)}">${esc(String(P0(id).name).split(' ')[0])}</a>`).join(', ')}</div>` : ''}</div>
       ${pics.length ? `<div class="od-pics">${pics.map(p => img(p.path)).join('')}</div>` : ''}
+      <div class="fam-chips od-who"><button type="button" class="fam-chip quick" data-od-pick style="--c:#8a93a6">👥 Pick names…</button>${ids.filter(id => hereBy(id, d)).map(id => `<button type="button" class="fam-chip${onDateOff.has(id) ? '' : ' on'}" data-od-who="${esc(id)}" aria-pressed="${!onDateOff.has(id)}" style="--c:${col(id)}">${esc(firstName(id))}</button>`).join('')}</div>
       <div class="wwi-bottom od-move"><button data-y="-1">« Year</button><button data-d="-1">‹ Day</button><button data-d="1">Day ›</button><button data-y="1">Year »</button><button data-xmas="1">🎄 Christmas</button></div>`;
+    $('#odBody').querySelector('[data-od-pick]').onclick = () => pickNames({ title: 'Who to show on ' + niceDate(d), ids: ids.filter(id => hereBy(id, d)), on: () => ids.filter(id => !onDateOff.has(id) && hereBy(id, d)), set: on => { ids.filter(id => hereBy(id, d)).forEach(id => on.includes(id) ? onDateOff.delete(id) : onDateOff.add(id)); show(d); } });
+    $('#odBody').querySelectorAll('[data-od-who]').forEach(b => b.onclick = () => { const id = b.dataset.odWho; onDateOff.has(id) ? onDateOff.delete(id) : onDateOff.add(id); show(d); });
     $('#odBody').querySelectorAll('.od-move button').forEach(b => b.onclick = () => show(b.dataset.xmas ? (`${d.slice(0, 4)}-12-25` > S.today ? `${d.slice(0, 4) - 1}-12-25` : `${d.slice(0, 4)}-12-25`) : move(d, Number(b.dataset.y || 0), Number(b.dataset.d || 0))));
     hydrateImages(bar);
     // keep everyone clear of the panel: it sits at the left on a wide screen and along the bottom on a phone
@@ -3193,6 +3196,48 @@ function whoChips(on) {
   const set = g => `<button type="button" class="who-chip" data-who-set="${esc(g.m.join(','))}" aria-pressed="${g.m.length === on.length && g.m.every(m => on.includes(m))}" title="${esc(g.m.map(firstName).join(', '))}">👥 ${esc(g.p.name)}</button>`;
   return fam.map(chip).join('') + (whoMore ? groups.map(set).join('') : '') + rest.filter(id => whoMore || on.includes(id)).map(chip).join('') + (rest.length + groups.length ? `<button type="button" class="who-chip" data-who-more>${whoMore ? 'Fewer' : 'More…'}</button>` : '');
 }
+// Picking names when there are lots of them: one tap for a family group, a whole household, everyone or just you,
+// a search box, and faces to tap on and off. o: { title, ids: who can be picked, on: () => ids on, set: ids => ..., need1 }
+function pickNames(o) {
+  const fam = new Set(X().family.map(p => p.id)), can = new Set(o.ids), q = { t: '' };
+  const groups = D().people.filter(p => p.kind === 'group').map(p => ({ p, m: membersAt(p.id, S.today).filter(m => can.has(m)) })).filter(g => g.m.length > 1).sort((a, b) => b.m.length - a.m.length);
+  const houses = (X().familyClusters || [{ label: '', people: X().family }]).map(c => ({ label: c.label, ids: c.people.map(p => p.id).filter(id => can.has(id)) })).filter(c => c.ids.length);
+  const others = o.ids.filter(id => !fam.has(id)).map(id => ({ id, n: person(id).trips.length })).sort((a, b) => b.n - a.n).map(x => x.id);
+  if (others.length) houses.push({ label: 'Friends and others', ids: others });
+  const same = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+  const html = () => {
+    const on = o.on(), me = S.me && can.has(S.me.id) ? S.me.id : S.focus;
+    const quick = [['Just ' + firstName(me), [me]], ['All family', [...fam].filter(id => can.has(id))]].concat(groups.map(g => ['👥 ' + String(g.p.name).replace(/\s*\d+$/, ''), g.m]));
+    if (!o.need1) quick.push(['Nobody', []]);
+    const face = id => `<button type="button" class="who-face${on.includes(id) ? ' on' : ''}" data-pn="${esc(id)}" data-name="${esc(String(P0(id).name || '').toLowerCase())}" aria-pressed="${on.includes(id)}">${avatar(id, 40)}<span>${esc(firstName(id))}</span></button>`;
+    return `<div class="who-sheet pick-names"><div class="who-chips">${quick.map(([l, ids], i) => `<button type="button" class="who-chip" data-pq="${i}" aria-pressed="${same(ids, on)}">${esc(l)}</button>`).join('')}</div>
+      ${o.ids.length > 8 ? `<input id="pnQ" type="search" placeholder="Find someone" autocomplete="off" value="${esc(q.t)}">` : ''}
+      ${houses.map((h, i) => { const all = h.ids.every(id => on.includes(id)); return `<div class="who-group"><h4><button type="button" class="pn-house" data-ph="${i}">${esc(h.label || 'Family')} · ${all ? 'turn off' : 'turn all on'}</button></h4><div class="who-grid">${h.ids.map(face).join('')}</div></div>`; }).join('')}
+      <p class="small muted" id="pnNone" style="display:none">Nobody by that name.</p>
+      <button class="btn gold" data-pn-done style="width:100%">Done · ${on.length} on</button></div>`;
+  };
+  const quickIds = () => { const me = S.me && can.has(S.me.id) ? S.me.id : S.focus; const l = [[me], [...fam].filter(id => can.has(id))].concat(groups.map(g => g.m)); if (!o.need1) l.push([]); return l; };
+  const filter = body => {
+    const t = q.t.trim().toLowerCase(); let any = false;
+    body.querySelectorAll('.who-group').forEach(g => { let n = 0; g.querySelectorAll('.who-face').forEach(b => { const on = !t || b.dataset.name.includes(t); b.style.display = on ? '' : 'none'; n += on; }); g.style.display = n ? '' : 'none'; any = any || n > 0; });
+    body.querySelector('#pnNone').style.display = any ? 'none' : '';
+  };
+  const set = ids => { if (o.need1 && !ids.length) return toast('Keep at least one name on.'); o.set(ids); const c = $('#sheet .sheet-card'), y = c.scrollTop; showSheet(); c.scrollTop = y; };
+  openSheet(o.title, html, body => {
+    filter(body);
+    const box = body.querySelector('#pnQ'); if (box) { box.oninput = () => { q.t = box.value; filter(body); }; if (q.t) { box.focus(); box.setSelectionRange(q.t.length, q.t.length); } }
+    body.onclick = e => {
+      const f = e.target.closest('[data-pn]'), k = e.target.closest('[data-pq]'), h = e.target.closest('[data-ph]');
+      if (e.target.closest('[data-pn-done]')) return closeSheet();
+      const on = o.on();
+      if (f) { const id = f.dataset.pn; set(on.includes(id) ? on.filter(x => x !== id) : on.concat(id)); }
+      if (k) set(quickIds()[Number(k.dataset.pq)]);
+      if (h) { const ids = houses[Number(h.dataset.ph)].ids, all = ids.every(id => on.includes(id)); set(all ? on.filter(x => !ids.includes(x)) : uniq(on.concat(ids))); }
+    };
+  });
+}
+// everyone the map can show: family, then anyone else who has been along
+const whoPickable = () => uniq(X().family.map(p => p.id).concat(D().people.filter(p => p.kind !== 'group' && X().seen(p.id) && person(p.id).trips.length).map(p => p.id)));
 // everything the map draws, for whoever is on
 function mapView() {
   const ids = whoOn(), Ps = ids.map(person), many = ids.length > 1, apart = many && mapOpts.apart;
@@ -3218,9 +3263,10 @@ function renderWhoBar() {
   const n = V.trips.filter(t => mapInYear(t.start_date) || mapInYear(t.end_date)).length;
   bar.className = 'map-who' + (whoFolded ? ' folded' : '');
   bar.innerHTML = `<div class="row"><div class="grow"><b>${esc(whoWords(V.ids))}</b><span>${countWords(n, V.ids.length, V.apart)}${mapOpts.year === 'All' ? '' : ` in ${esc(mapOpts.year)}`}</span></div>
-      <button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="btn small" data-click="onDate" title="Where everyone was on any date">📅<span class="od-word"> Pick a date</span></button><button class="icon small" data-fold title="Show or hide the names" aria-label="Show or hide the names">${whoFolded ? '▴' : '▾'}</button></div>
+      <button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="btn small ghost" data-click="onDate" title="Where everyone was on any date">📅<span class="od-word"> Pick a date</span></button><button class="icon small" data-fold title="Show or hide the names" aria-label="Show or hide the names">${whoFolded ? '▴' : '▾'}</button></div>
     ${V.many ? `<div class="seg">${[['', 'Together'], ['1', "Everyone's trips"]].map(([v, l]) => `<button class="${V.apart === !!v ? 'on' : ''}" data-apart="${v}">${l}</button>`).join('')}</div>` : ''}
-    <div class="who-chips">${whoChips(V.ids)}</div>`;
+    <div class="who-chips"><button type="button" class="who-chip pick" data-who-pick>👥 Pick names…</button>${whoChips(V.ids)}</div>`;
+  bar.querySelector('[data-who-pick]').onclick = () => pickNames({ title: 'Who to show on the map', ids: whoPickable(), on: whoOn, set: setWho, need1: true });
   if (row) bar.querySelector('.who-chips').scrollLeft = at;
   bar.querySelectorAll('[data-who]').forEach(b => b.onclick = () => { if (!toggleWho(b.dataset.who)) toast('Turn someone else on first.'); });
   bar.querySelectorAll('[data-who-set]').forEach(b => b.onclick = () => setWho(b.dataset.whoSet.split(',')));
@@ -3241,7 +3287,7 @@ function renderMap(fit) {
   const years = uniq(V.nights.map(n => n.d.slice(0, 4))).sort().reverse();
   panel.className = 'map-panel' + (mapOpts.panelOpen ? '' : ' min');
   panel.innerHTML = `<div class="row between">${mapModeSeg()}<button class="icon small" data-click="mapPanel">${mapOpts.panelOpen ? '–' : '☰'}</button></div><div class="body">
-    ${X().family.length < 2 ? '<div class="row" style="gap:6px;margin:6px 0"><button class="btn small gold grow" data-click="replayMenu">▶ Replay</button><button class="btn small grow" data-click="onDate">📅 Pick a date</button></div>' : ''}
+    ${X().family.length < 2 ? '<div class="row" style="gap:6px;margin:6px 0"><button class="btn small gold grow" data-click="replayMenu">▶ Replay</button><button class="btn small ghost grow" data-click="onDate">📅 Pick a date</button></div>' : ''}
     ${V.apart ? '' : `<label><input type="checkbox" data-map="slept" ${mapOpts.slept ? 'checked' : ''}> Where ${V.many ? 'they' : S.me && V.ids[0] === S.me.id ? 'I' : esc(firstName(V.ids[0]))} slept</label>`}
     <label><input type="checkbox" data-map="routes" ${mapOpts.routes ? 'checked' : ''}> Flights, drives and hikes</label>
     <label><input type="checkbox" data-map="summits" ${mapOpts.summits ? 'checked' : ''}> ⛰ Summits</label>

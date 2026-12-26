@@ -53,6 +53,8 @@ a { color: var(--accent); }
 .who-face.on .av { border-color: var(--gold); }
 .who-face > span:not(.av) { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who-face.on > span:not(.av) { font-weight: 700; }
+.pick-names .who-face:not(.on) .av { opacity: .45; } .pn-house { border: 0; background: none; padding: 0; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; } .pn-house:hover { color: var(--text); }
+.who-chip.pick { border-style: dashed; }
 main { max-width: 900px; margin: 0 auto; padding: 12px 16px 130px; }
 .page { display: none; } .page.on { display: block; animation: fade .25s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -235,7 +237,7 @@ body.map-fs { overflow: hidden; }
 .map-who.hidden, .replaying .map-who { display: none; }
 .map-who .row { gap: 8px; } .map-who .row b { display: block; font-size: 17px; line-height: 1.2; } .map-who .row span { font-size: 13px; color: var(--muted); } .map-who .grow { min-width: 0; }
 .map-who.folded .seg, .map-who.folded .who-chips { display: none; }
-.map-who .seg { margin: 0; }
+.map-who .seg { margin: 0; } .map-who .btn span { color: inherit; font-size: inherit; } .map-who .btn.ghost { background: var(--card); }
 .map-who .who-chips { max-height: 118px; overflow-y: auto; }
 @media (max-width: 640px) { .map-who { right: 84px; } .map-who .od-word { display: none; } .map-who .who-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; } }
 @media (min-width: 900px) { .map-who { right: auto; width: min(620px, calc(100% - 20px)); } }
@@ -246,7 +248,7 @@ body.map-fs { overflow: hidden; }
 /* "Pick a date": who was where, that day's photos, and buttons to step through days and years */
 .replay .od-list { max-height: 30vh; overflow-y: auto; font: 14px/1.5 system-ui, sans-serif; color: #fff; } .replay .od-list b { font-size: inherit; color: var(--board-text); } .replay .od-list a { color: #cfe0ff; }
 .replay .od-pics { display: flex; gap: 8px; overflow-x: auto; } .replay .od-pics img { height: 88px; border-radius: 6px; border: 3px solid #fffef9; }
-.replay .od-move { flex-wrap: wrap; gap: 6px; } .replay.on-date input[type=date] { width: auto; color: var(--text); }
+.replay .od-move { flex-wrap: wrap; gap: 6px; } .replay .od-who { margin: 8px 0 2px; } .replay .od-who .fam-chip { cursor: pointer; } .replay.on-date input[type=date] { width: auto; color: var(--text); }
 @media (min-width: 900px) { .replay.on-date { right: auto; width: min(560px, calc(100% - 20px)); } }
 @media (min-width: 1200px) { #mapWrap.fullscreen .replay.on-date { width: 720px; } #mapWrap.fullscreen .replay .od-list { font-size: 20px; } #mapWrap.fullscreen .replay .od-list b { font-size: inherit; } #mapWrap.fullscreen .replay .od-pics img { height: 170px; } }
 .grp-mark { background: none; border: 0; }
