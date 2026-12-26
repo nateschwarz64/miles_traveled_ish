@@ -3384,7 +3384,7 @@ let whoFolded = localStorage.getItem('whoFolded') === '1';
 let whoQ = '';
 function whoHouses() {
   const can = new Set(whoPickable()), fam = new Set(X().family.map(p => p.id));
-  const houses = (X().familyClusters || [{ label: '', people: X().family }]).map(c => ({ label: c.label || 'Family', ids: c.people.map(p => p.id).filter(id => can.has(id)) })).filter(h => h.ids.length);
+  const houses = (X().familyClusters || [{ label: '', people: X().family }]).map(c => ({ id: c.id, label: c.label || 'Family', ids: c.people.map(p => p.id).filter(id => can.has(id)) })).filter(h => h.ids.length);
   const others = [...can].filter(id => !fam.has(id)).map(id => ({ id, n: person(id).trips.length })).sort((a, b) => b.n - a.n).map(x => x.id);
   if (others.length) houses.push({ label: 'Friends and others', ids: others, others: true });
   return houses;
@@ -3401,9 +3401,15 @@ function renderWhoBar() {
   // the two sides of the family (Schwarz, Larson): everyone on that side, and anyone on both
   const sides = X().twoSides ? ['1', '2'].map(k => [String(X().sideNames[k]).replace(/\s+side$/i, ''), X().family.filter(p => sidesOf(p).includes(k) && hereBy(p.id, ref)).map(p => p.id)]).filter(([, ids]) => ids.length) : [];
   const quick = [['Just ' + firstName(me), [me]], ['All family', famIds]].concat(sides, groups
-    // family groups only (not travel teams), and not one that just repeats a side ("Schwarz family" next to "Schwarz")
-    .filter(g => g.m.every(m => X().family.some(p => p.id === m)) && !sides.some(([l]) => String(g.p.name).toLowerCase().startsWith(l.toLowerCase())))
-    .map(g => ['👥 ' + String(g.p.name).replace(/[\s-]*\d*$/, ''), g.m]));
+    // family groups only (not travel teams). One named like a side ("Schwarz family", the original six) says how many,
+    // so it reads apart from the side's button (everyone on that side, in-laws and grandkids too)
+    .filter(g => g.m.every(m => X().family.some(p => p.id === m)))
+    // and after a family whose children have families of their own, the ones still at home, by name ("Bob & Laura"),
+    // with no group of their own needed (today's families only)
+    .flatMap(g => { const n = String(g.p.name).replace(/[\s-]*\d*$/, ''), home = mapOpts.year === 'All' && houses.find(h => h.id === g.p.id);
+      const out = [['👥 ' + n + (sides.some(([l]) => n.toLowerCase().startsWith(l.toLowerCase())) ? ` (${g.m.length})` : ''), g.m]];
+      if (home && home.ids.length > 1 && home.ids.length < g.m.length && !groups.some(x => x.m.length === home.ids.length && home.ids.every(id => x.m.includes(id)))) out.push([home.ids.map(firstName).join(' & ').replace(/ & (?=.* & )/g, ', '), home.ids]);
+      return out; }));
   const total = houses.reduce((k, h) => k + h.ids.length, 0);
   const box = id => `<label class="who-row" data-name="${esc(String(P0(id).name || '').toLowerCase())}"><input type="checkbox" data-who-box="${esc(id)}" ${on.includes(id) ? 'checked' : ''} style="accent-color:${personColor(P0(id))}"><i style="background:${personColor(P0(id))}"></i><span>${esc(firstName(id))}</span></label>`;
   bar.className = 'map-who side' + (whoFolded ? ' folded' : '');
