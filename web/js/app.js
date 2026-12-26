@@ -2966,7 +2966,7 @@ async function flyover(id, life) {
 // same photo stops), with a title card between trips. It can take hours, so it remembers where you left off,
 // and the bar at the bottom jumps around: previous/next trip, a timeline you tap to land on any year, a trip list.
 const LIFE_KEY = 'lifeReplay';
-const lifeTrips = () => { const P = person(viewId()); return playable(D().trips.filter(t => P.mine(t.id))); };
+const lifeTrips = () => { const P = person(whoOn()[0]); return playable(D().trips.filter(t => P.mine(t.id))); };
 // trips with something to play, oldest first
 function playable(trips) {
   return trips.map(t => {
@@ -2984,7 +2984,7 @@ function lifeTripSelect(list, at) {
 // the opening screen: pick up where you left off, start over, or start at any trip
 // On the map with several names on, it plays their trips (together, or everyone's) and doesn't keep a place.
 function lifeReplay() {
-  const ids = UI.page === 'map' ? whoOn() : [S.focus], group = ids.length > 1, apart = group && mapOpts.apart;
+  const ids = whoOn(), group = ids.length > 1, apart = group && mapOpts.apart;
   const list = group ? playable(tripsOf(ids, apart)) : lifeTrips();
   if (!list.length) return toast(group && !apart ? 'No dated trips together to replay yet.' : 'Add some trips with dates to replay.', true);
   const saved = lifeSaved(), at = group ? -1 : list.findIndex(x => x.t.id === saved.trip), photos = sum(list, x => x.photos);
@@ -3060,14 +3060,24 @@ async function playLife(list, start, show = false) {
 // time-lapse; slow plays each trip like "Replay this trip", with its photos. "Pick a date" is its own button on the map.
 function replayMenu() {
   if (UI.page !== 'map') resetWho();
-  const ids = whoOn(), n = ids.length, names = esc(whoWords(ids)), apart = n > 1 && mapOpts.apart, words = countWords(tripsOf(ids, apart).length, n, apart);
-  const list = n > 1 ? playable(tripsOf(ids, apart)) : lifeTrips(), saved = lifeSaved(), at = n === 1 && list.find(x => x.t.id === saved.trip);
-  const photos = sum(list, x => x.photos);
   const row = (click, icon, t, sub) => `<div class="item tap" data-click="${click}"><span style="font-size:28px;width:40px;text-align:center">${icon}</span><div class="grow"><div class="t" style="font-size:17px">${t}</div><div class="s">${sub}</div></div>›</div>`;
-  openSheet(`Replay ${whoWords(ids)}`, () => `<div class="small muted" style="margin:-4px 0 10px">${words}${n > 1 ? (apart ? ' between them' : '') : ''}</div><div class="list">
-    ${row(n > 1 ? 'replayWho' : 'replay', '⚡', 'Fast', n > 1 ? `${names} moving on the map together, ${apart ? 'all their trips' : 'only the trips they took together'}` : `${names}'s flights and drives, one after another, on the map`)}
+  // who and which trips are picked right here: the names (tap to change them), and with several names, Together or Everyone's trips
+  const html = () => {
+    const ids = whoOn(), n = ids.length, names = esc(whoWords(ids)), apart = n > 1 && mapOpts.apart, words = countWords(tripsOf(ids, apart).length, n, apart);
+    const list = n > 1 ? playable(tripsOf(ids, apart)) : lifeTrips(), saved = lifeSaved(), at = n === 1 && list.find(x => x.t.id === saved.trip);
+    const photos = sum(list, x => x.photos);
+    return `${X().family.length > 1 ? `<div class="replay-who"><div class="who-chips">${ids.slice(0, 6).map(id => `<span class="who-chip" aria-pressed="true" style="--c:${personColor(P0(id))}">${avatar(id, 24)}${esc(firstName(id))}</span>`).join('')}${n > 6 ? `<span class="who-chip">+${n - 6}</span>` : ''}<button type="button" class="who-chip pick" data-rp-names>👥 Change names…</button></div>
+      ${n > 1 ? `<div class="seg">${[['', 'Together'], ['1', "Everyone's trips"]].map(([v, l]) => `<button type="button" class="${apart === !!v ? 'on' : ''}" data-rp-apart="${v}">${l}</button>`).join('')}</div>` : ''}</div>` : ''}
+      <div class="small muted" style="margin:0 0 10px">${words}</div><div class="list">
+    ${row(n > 1 ? 'replayWho' : 'replay', '⚡', 'Fast', n > 1 ? `${names} moving on the map, ${apart ? 'all their trips, each in their own color' : 'only the trips they took together'}` : `${names}'s flights and drives, one after another, on the map`)}
     ${row('lifeReplay', '🐢', 'Slow, with photos', `Each trip played start to finish${photos ? `, with ${fmt(photos)} photo${photos === 1 ? '' : 's'}` : ''}${at ? `. You stopped at ${esc(at.t.name)}` : ''}`)}</div>
-    <div class="row wrap small" style="gap:14px;margin-top:14px"><a href="#" data-click="pickShow">Pick a few trips to play</a>${n === 1 ? `<a href="#" data-click="whereWasI">${names} night by night</a>` : ''}</div>`);
+    <div class="row wrap small" style="gap:14px;margin-top:14px"><a href="#" data-click="pickShow">Pick a few trips to play</a>${n === 1 ? `<a href="#" data-click="whereWasI">${names} night by night</a>` : ''}</div>`;
+  };
+  openSheet(() => `Replay ${whoWords(whoOn())}`, html, body => {
+    const names = body.querySelector('[data-rp-names]');
+    if (names) names.onclick = () => pickNames({ title: 'Who to replay', ids: whoPickable(), on: whoOn, set: setWho, need1: true });
+    body.querySelectorAll('[data-rp-apart]').forEach(b => b.onclick = () => { mapOpts.apart = !!b.dataset.rpApart; mapOpts.trip = ''; if (UI.page === 'map' && !replayState) renderMap(true); showSheet(); });
+  });
 }
 // Tonight's show: filter by who was there and when, tick some trips, and they play back to back, oldest first
 const showOpts = { anyone: false, year: '', photos: true, picked: new Set() };
