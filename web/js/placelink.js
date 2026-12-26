@@ -54,3 +54,42 @@ export function directionStops(text) {
   const end = path.findIndex(s => /^@|^data=/.test(s)), stops = (end < 0 ? path : path.slice(0, end)).filter(Boolean);
   return stops.length > 1 ? stops : null;
 }
+
+// Is a map search hit really the place someone typed? The search forgives a lot: "Dever airport" once came back as
+// "Devereux Advanced Behavioral Health Cares School" in Massachusetts. A hit fits only when one of the typed words
+// (not "airport", "the" and the like) is in its name or town, spelled the same or one slip off ("Dever" for "Denver").
+const FILLER = new Set(['the', 'a', 'an', 'of', 'in', 'at', 'to', 'near', 'airport', 'airports', 'international', 'intl', 'regional', 'municipal', 'airfield', 'aerodrome']);
+const fold = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export const placeWords = s => fold(s).split(/[^a-z0-9]+/).filter(w => w.length > 1);
+export const keyWords = s => placeWords(s).filter(w => !FILLER.has(w));
+// how many letters to change to get from one word to the other, stopping early once it's past max
+export function slips(a, b, max = 2) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i]; let low = i;
+    for (let j = 1; j <= b.length; j++) { row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); low = Math.min(low, row[j]); }
+    if (low > max) return max + 1; prev = row;
+  }
+  return prev[b.length];
+}
+// the same word, or a slip of the finger: one letter off in a word of 4 or more, two in a word of 8 or more
+export const sameWord = (a, b) => a === b || (Math.min(a.length, b.length) >= 4 && slips(a, b) <= (Math.min(a.length, b.length) >= 8 ? 2 : 1));
+export function nameFits(typed, ...names) {
+  const want = keyWords(typed); if (!want.length) return true;
+  const have = placeWords(names.filter(Boolean).join(' '));
+  return want.some(w => have.some(h => sameWord(w, h)));
+}
+// "Dever airport", "denver intl", "Cancun": the airports whose town or name has every typed word (one slip allowed),
+// those spelled exactly first. Many towns share a name, so the caller picks among them by distance.
+export function airportsNamed(typed, airports) {
+  const want = keyWords(typed); if (!want.length) return [];
+  const out = [];
+  for (const a of airports || []) {
+    if (!a || !a.code || !a.name || a.name === a.code) continue;
+    const have = placeWords(`${a.name} ${String(a.place || '').split(',')[0]}`); let exact = 0, ok = true;
+    for (const w of want) { if (have.includes(w)) exact++; else if (!have.some(h => sameWord(w, h))) { ok = false; break; } }
+    if (ok) out.push({ a, exact: exact === want.length });
+  }
+  return out.some(x => x.exact) ? out.filter(x => x.exact).map(x => x.a) : out.map(x => x.a);
+}

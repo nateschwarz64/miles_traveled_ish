@@ -6,7 +6,7 @@ const SURE = [['Exact', 'Exact'], ['Estimated', 'Close'], ['Rough guess', 'Only 
 import { seesAll, mayPerson, mayTrip, mayRow, mayDropTrip, NOT_YOURS } from './store.js';
 import { checkTrip } from './check.js';
 import { hereBy, membersAt, familyGroups, familyOn, homesLived, whoGroups, familyMoments } from './store.js';
-import { parseMapsLink, photonHit, photonUrl, directionStops } from './placelink.js';
+import { parseMapsLink, photonHit, photonUrl, directionStops, nameFits, airportsNamed, keyWords, placeWords, sameWord } from './placelink.js';
 import { readStory, fillNights, readWhen, nightsIn, enterInList, isProse, endOf } from './storytext.js';
 import { tripAsks, personAsks, interviewOrder, readHours } from './interview.js';
 import { pickFacts, ageOn } from './facts.js';
@@ -3931,14 +3931,31 @@ async function findStop(s, near) {
   const air = code => { const a = X().airport[code]; return { state: 'ok', value: a.place || a.name, code, ll: parseLL(a.latlong), note: a.name }; };
   const code = (t.match(s.kind === 'layover' ? /\b[A-Z]{3}\b/ : /^[A-Z]{3}$|\(([A-Z]{3})\)$/) || []).pop() || (t.match(/^[A-Z]{3}$/) || [])[0]; // "JFK", "New York (JFK)"
   if (code && X().airport[code]) return air(code);
-  if (s.kind === 'layover') { const f = findAirport(t); if (f.a) return air(f.code); }
-  const lc = foldText(t), own = D().places.filter(p => foldText(p.place) === lc || foldText(p.place).startsWith(lc + ',')).map(p => p.place)
+  // "Denver airport", "Dever airport": an airport we know, by its town or name, a typo forgiven; the nearest of the same name
+  const wantsAir = s.kind === 'layover' || /\bairport\b/i.test(t);
+  if (wantsAir) {
+    const named = airportsNamed(t, D().airports).filter(a => parseLL(a.latlong)).sort((a, b) => near ? hav(near, parseLL(a.latlong)) - hav(near, parseLL(b.latlong)) : 0);
+    if (named.length && (near || named.length === 1)) return air(String(named[0].code).toUpperCase());
+    if (s.kind === 'layover') { const f = findAirport(t); if (f.a) return air(f.code); }
+  }
+  // "Cancun Mexico" is "Cancun, Mexico"
+  const bare = v => foldText(v).replace(/[.,]/g, ' ').replace(/\s+/g, ' ').trim();
+  const lc = bare(t), own = D().places.filter(p => bare(p.place) === lc || foldText(p.place).startsWith(foldText(t) + ',')).map(p => p.place)
     .sort((a, b) => (near && X().ll[a] && X().ll[b] ? hav(near, X().ll[a]) - hav(near, X().ll[b]) : 0));
   if (X().place[t]) return mine(t);
   if (own.length) return mine(own[0], { options: own.slice(1).map(p => ({ place: p, label: 'one of your places' })) });
+  // one of your places with a letter slipped ("Dever" for Denver): a guess, so it's flagged to check
+  const want = keyWords(t), slip = want.length ? D().places.filter(p => X().ll[p.place] && (h => want.every(w => h.some(x => sameWord(w, x))))(placeWords(p.place))).map(p => p.place)
+    .sort((a, b) => (near ? hav(near, X().ll[a]) - hav(near, X().ll[b]) : 0)) : [];
+  if (slip.length) { const out = { state: 'guess', value: slip[0], ll: X().ll[slip[0]], options: slip.slice(1, 6).map(p => ({ place: p, label: 'one of your places' })) }; toldFound.set(key, out); return out; }
   const hits = await photonSearch(t, near); if (hits === null) return { state: 'none', note: "Couldn't reach the map search" };
-  const cands = candsFrom(hits, t.split(',')[0]), exact = c => foldText(c.place.split(',')[0]) === foldText(t.split(',')[0]), best = cands.find(exact) || cands[0];
-  const out = best ? { state: exact(best) ? 'ok' : 'guess', value: best.place, cand: best, ll: parseLL(best.latlong), options: cands.filter(c => c !== best) } : { state: 'none', note: 'Not found' };
+  // the map search forgives too much ("Dever airport" came back as a school in Massachusetts): keep only hits that have
+  // one of the typed words in their name or town, and for an airport, airports first
+  const all = candsFrom(hits, t.split(',')[0]), isAir = c => ['aerodrome', 'airport'].includes(c.hit.addresstype);
+  const fit = all.filter(c => nameFits(t, c.hit.name, c.city)), cands = wantsAir ? fit.filter(isAir).concat(fit.filter(c => !isAir(c))) : fit;
+  const exact = c => bare(c.place) === lc || bare(c.place.split(',')[0]) === bare(t.split(',')[0]), best = cands.find(exact) || cands[0];
+  const out = best ? { state: exact(best) ? 'ok' : 'guess', value: best.place, cand: best, ll: parseLL(best.latlong), options: cands.filter(c => c !== best) }
+    : { state: 'none', note: all.length ? 'Not found. Tap ✎ to pick it' : 'Not found', options: all };
   toldFound.set(key, out); return out;
 }
 const toldWho = () => told.people.filter(p => !isGroup(p));
@@ -3956,9 +3973,17 @@ async function readTold() {
   // what happens after a one-way trip isn't part of it: a new home, or the next trip
   const last = list[list.length - 1]; if (end !== 'home' && last && last.nights === null) { last.nights = end === 'moved' ? 0 : 1; last.sure = end === 'moved'; }
   if (end === 'home' && last && last.kind !== 'home' && startAt) list.push({ text: '', kind: 'home', nights: 0, sure: true, mode: null, vague: false });
-  const stops = fillNights(list, long && long.nights), seen = {}, rows = [];
   const spot = v => { const l = X().ll[v] || (pickedPlace(v) || {}).ll; return l ? { state: 'ok', value: v, ll: l, cand: X().place[v] ? null : picked[v] } : null; };
   let start = startAt ? spot(startAt) || await findStop({ text: startAt, kind: 'stop' }) : null, near = start && start.ll;
+  if (seq !== toldSeq || !told) return;
+  // "1. Denver airport" when they live in Colorado Springs is where they flew out from, not a place they stayed:
+  // they drove there and flew on, unless nights there were said
+  const first = list[0];
+  if (first && first.kind === 'stop' && first.nights === null && near && !(told.set[`${foldText(first.text)}#1`] || {}).value) {
+    const a = await findStop(first, near); if (seq !== toldSeq || !told) return;
+    if (a.code && a.ll && hav(near, a.ll) < 150) list[0] = { ...first, kind: 'layover', nights: 0, sure: true, mode: first.mode || 'Car', out: true };
+  }
+  const stops = fillNights(list, long && long.nights), seen = {}, rows = [];
   for (const s of stops.filter(x => x.kind !== 'home' || start)) {
     const k = foldText(s.text) || s.kind, id = `${k}#${seen[k] = (seen[k] || 0) + 1}`, set = told.set[id] || {};
     const at = s.kind === 'home' ? start || { state: 'none', note: 'Where is home?' } : set.value ? spot(set.value) || { state: 'none' } : await findStop(s, near);

@@ -1,7 +1,7 @@
 // Tests for reading Google Maps links and search results. The links have the shapes Google uses; the places are public ones.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMapsLink, parseCoords, photonHit } from '../web/js/placelink.js';
+import { parseMapsLink, parseCoords, photonHit, nameFits, airportsNamed, sameWord } from '../web/js/placelink.js';
 
 test('a plain name is not a link', () => { for (const t of ['Vail', 'Vail, Colorado', '', 'Route 66', '12, 5', 'Hotel 31.5']) assert.equal(parseMapsLink(t), null, t); });
 test('a place link gives its name and its pin, not the middle of the screen', () => {
@@ -45,4 +45,26 @@ test('search results take the shape the map lookup uses', () => {
   assert.equal(s.addresstype, 'stadium'); assert.equal(s.address.city, 'Berlin');
   const st = photonHit(f({ name: 'Colorado', country: 'United States', osm_key: 'place', osm_value: 'state', type: 'state' })); assert.equal(st.addresstype, 'state'); assert.equal(st.address.state, 'Colorado');
   assert.equal(photonHit({ properties: {}, geometry: {} }), null);
+});
+
+// A map search hit has to look like what was typed. "Dever airport" (Denver, one letter short) came back as a school.
+test('a search hit fits only when a typed word is in its name or town', () => {
+  assert.equal(nameFits('Dever airport', 'Devereaux Advanced Behavioral Health Cares School', 'Southborough'), false);
+  assert.equal(nameFits('Cancun Mexico', 'Cancún', 'Cancún'), true);
+  assert.equal(nameFits('Dever airport', 'Denver International Airport', 'Denver'), true);
+  assert.equal(nameFits('Springfield Illinois', 'Lincoln Home', 'Springfield'), true);
+  assert.equal(nameFits('airport', 'Anything'), true);   // nothing but filler: nothing to check against
+});
+test('one slip in a word of four letters or more, two from eight', () => {
+  for (const [a, b] of [['dever', 'denver'], ['cancum', 'cancun'], ['albuqerque', 'albuquerque'], ['mineapolis', 'minneapolis']]) assert.ok(sameWord(a, b), a);
+  for (const [a, b] of [['dever', 'devereaux'], ['rome', 'nome'.slice(0, 2)], ['lax', 'lux']]) assert.ok(!sameWord(a, b), a);
+});
+test('airports by name, the exact spelling first', () => {
+  const ap = [{ code: 'DEN', name: 'Denver International Airport', place: 'Denver, Colorado' }, { code: 'DOV', name: 'Dover Air Force Base', place: 'Dover, Delaware' },
+    { code: 'COS', name: 'City Of Colorado Springs Municipal Airport', place: 'Colorado Springs, Colorado' }, { code: 'CUN', name: 'Cancún International Airport', place: 'Cancún, Mexico' }];
+  assert.deepEqual(airportsNamed('Denver airport', ap).map(a => a.code), ['DEN']);
+  assert.deepEqual(airportsNamed('Dever airport', ap).map(a => a.code).sort(), ['DEN', 'DOV']);   // the caller takes the nearest
+  assert.deepEqual(airportsNamed('cancun intl', ap).map(a => a.code), ['CUN']);
+  assert.deepEqual(airportsNamed('Colorado Springs airport', ap).map(a => a.code), ['COS']);
+  assert.deepEqual(airportsNamed('airport', ap), []);
 });
