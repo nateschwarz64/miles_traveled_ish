@@ -378,7 +378,7 @@ function nerd(P) {
 // a group's button name, as the map's names list shows it: no trailing count, and one named like a side
 // ("Schwarz family", the original six) says how many so it reads apart from the side's button
 function groupLabel(g, n = (g.members || []).length) {
-  const name = String(g.name).replace(/[\s#-]*\d*$/, '');
+  const name = /#\d+$/.test(g.name) ? String(g.name) : String(g.name).replace(/[\s-]*\d*$/, '');
   const sides = X().twoSides ? ['1', '2'].map(k => String(X().sideNames[k]).replace(/\s+side$/i, '').toLowerCase()) : [];
   return name + (sides.some(l => l && name.toLowerCase().startsWith(l)) ? ` (${n})` : '');
 }
