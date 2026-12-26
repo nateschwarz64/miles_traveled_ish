@@ -15,7 +15,7 @@ export const NOT_YOURS = "That's another part of the family's. You can look, but
 function supabaseAdapter(cfg) {
   const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
   // a column the app knows about but the database doesn't yet means an SQL update hasn't been run
-  const check = ({ data, error }) => { if (error) throw new Error(/row-level security/i.test(error.message) ? NOT_YOURS : /column|schema cache/i.test(error.message) ? `${error.message}. Run the newest update file in Supabase (SQL Editor), then reload.` : error.message); return data; };
+  const check = ({ data, error }) => { if (error) throw new Error(/row-level security/i.test(error.message) ? NOT_YOURS : /does not exist|could not find .* column|schema cache/i.test(error.message) ? `${error.message}. Run the newest update file in Supabase (SQL Editor), then reload.` : /violates not-null/i.test(error.message) ? `Couldn't save: ${error.message.replace(/ of relation "(\w+)"/, ' ($1)')}. That's a bug in the app, not your data; nothing after it was saved.` : error.message); return data; };
   // Supabase sends at most 1,000 rows per request however many are asked for, so keep asking until every row is in.
   // Sorted by key so pages never overlap or skip a row.
   const all = async (t, cols = '*') => {
