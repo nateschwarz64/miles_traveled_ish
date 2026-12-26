@@ -115,7 +115,7 @@ const firstOf = a => String(a || '').split('|')[0], anAdmin = () => isAdmin();
 const onTrip = a => !a || mayTrip(firstOf(a)), onPerson = a => mayPerson(a || S.focus), onRow = t => a => { const r = D()[t].find(x => x.id === firstOf(a)); return !r || mayRow(r); };
 const onHome = a => { const h = D().homes.find(x => x.id === a); return !h || mayPerson(h.person_id); };
 const MAY = {
-  editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
+  editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, joinLeg: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
   dayLeg: onTrip, tripRide: onTrip, insStop: onTrip, dayNight: onTrip, dayExtend: onTrip, askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
   editLeg: onRow('legs'), tdLeg: onRow('legs'), tdDelete: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
   editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'), newVoice: a => onTrip(a), deleteClip: a => { const c = D().clips.find(x => x.id === a); return !c || onTrip(c.trip_id); },
@@ -661,10 +661,12 @@ function tripHtml(id) {
 // one ended) are flagged so they can be filled in.
 const townOf = p => (X().place[p] || {}).parent || p;
 const samePlace = (a, b) => !!a && !!b && (a === b || townOf(a) === townOf(b));
-// one leg carries on from another: it starts where that one ended, or close enough (a drive to Denver
-// International Airport, then a flight out of DEN saved as from Colorado Springs; within ~25 miles counts)
+// one leg carries on from another when it starts where that one ended. When the two are only close (a drive to
+// Denver International Airport, then a DEN flight saved as from Colorado Springs, within ~25 miles), the route
+// suggests joining them and you decide (Nate: joining is manual, the app can suggest).
 const NEAR_MI = 25;
-const legsMeet = (p, l) => samePlace(p.to_place, l.from_place) || (() => { const a = legEnds(p)[1], b = legEnds(l)[0]; return !!(a && b && hav(a, b) < NEAR_MI); })();
+const legsMeet = (p, l) => samePlace(p.to_place, l.from_place);
+const legsNear = (p, l) => { const a = legEnds(p)[1], b = legEnds(l)[0]; return !!(a && b && hav(a, b) < NEAR_MI); };
 function homeOn(d, pid = S.focus) { const hs = homesLived(pid).filter(h => !d || h.from_date <= d); return (hs[hs.length - 1] || {}).place || ''; }
 // home for a trip: whoever you're viewing if they went, otherwise the first person on it with a home logged
 // (filling in a trip for someone else used to start from a blank place and fail to save)
@@ -680,7 +682,7 @@ function tripStops(id) {
   let cur = start;
   legs.forEach((l, i) => {
     const pl = legs[i - 1];
-    if (cur && l.from_place && (pl ? !legsMeet(pl, l) : !samePlace(l.from_place, cur))) out.push({ kind: 'gap', from: cur, to: l.from_place, date: l.date });
+    if (cur && l.from_place && (pl ? !legsMeet(pl, l) : !samePlace(l.from_place, cur))) out.push({ kind: 'gap', from: cur, to: l.from_place, date: l.date, join: pl && legsNear(pl, l) ? l : null });
     const arr = l.end_date || l.date, fits = s => !used.has(s.id) && s.arrive >= l.date && s.arrive <= addDays(arr, 1);
     const st = stays.find(s => fits(s) && s.place === l.to_place) || stays.find(s => fits(s) && samePlace(s.place, l.to_place) && !legs.slice(i + 1).some(n => n.to_place === s.place && n.date <= s.arrive));
     if (st) used.add(st.id);
@@ -750,6 +752,7 @@ function routeHtml(id) {
   const { stops, undated, last } = tripStops(id), nights = s => s ? daysBetween(s.arrive, s.leave) : 0;
   const row = x => {
     if (x.kind === 'start') return x.place ? `<div class="stop start"><span class="dot">●</span><div class="grow"><b>${esc(x.place)}</b><div class="s">Start${x.date ? ' · ' + niceDate(x.date) : ''}</div></div></div>` : '';
+    if (x.kind === 'gap' && x.join) return `<div class="stop gap"><span class="dot">🔗</span><div class="grow"><div class="s">The ${esc(x.join.mode === 'Flight' ? 'flight' : x.join.mode.toLowerCase() + ' ride')} leaves from ${esc(x.to)}, but you got to ${esc(x.from)}, nearby. Same travel day?</div></div><button class="btn small" data-click="joinLeg" data-arg="${esc(id + '|' + x.join.id + '|' + x.from)}">Join</button><button class="btn small ghost" data-click="fillGap" data-arg="${esc([id, x.from, x.to, x.date || ''].join('|'))}">+ Add</button></div>`;
     if (x.kind === 'gap') return `<div class="stop gap"><span class="dot">⚠</span><div class="grow"><div class="s">Nothing logged from ${esc(x.from)} to ${esc(x.to)}</div></div><button class="btn small ghost" data-click="fillGap" data-arg="${esc([id, x.from, x.to, x.date || ''].join('|'))}">+ Add</button></div>`;
     return hopRow(x) + stopRow(x);
   };
@@ -4392,6 +4395,7 @@ const ACTIONS = {
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
     pickFiles(true, files => uploadPhotos(files, { trip_id: id, date: d, place, stay_id: st && st.trip_id === id && st.place === place ? st.id : null, people: [] }).then(() => { refresh(); dayByDay(id); })); },
   nextStop: a => nextStop(a), backHome: a => travelBack(a), travelOut: a => travelOut(a),
+  joinLeg: a => { const [, lid, ...rest] = a.split('|'), l = D().legs.find(x => x.id === lid); if (l) submit(async () => { await save('legs', { id: l.id, trip_id: l.trip_id, mode: l.mode, from_place: rest.join('|') }); toast('Joined'); refresh(); }); },
   fillGap: a => { const [id, from, to, d] = a.split('|'); nextStop(id, { from, to, date: d || null, nights: 0, title: 'Fill the gap' }); },
   moveLeg: a => submit(() => moveLeg(a)), dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
   newStay: a => stayForm({ trip: a }), editStay: a => stayForm({ id: a }), newStory: a => storyForm({ trip: a }), editStory: a => storyForm({ id: a }),
