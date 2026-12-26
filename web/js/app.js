@@ -765,7 +765,8 @@ function routeHtml(id) {
     if (!t) { close(); html += row(x); return; }
     if (open !== t) { close(); open = t; html += `<div class="td-block"><div class="td-head tap" data-click="travelDay" data-arg="${esc(t.id)}"><span>🧳 <b>Travel day</b> · ${tdWhen(t)}</span><span class="s">${rides(t.legs)}${t.layNights ? ` · ${t.layNights} layover night${t.layNights === 1 ? '' : 's'}` : ''}${t.hours ? ` · ${t.est ? '~' : ''}${fmt1(t.hours)} h` : ''} ›</span></div>`; }
     html += hopRow(x);
-    if (x.leg.id === t.legs[t.legs.length - 1].id) { close(); html += stopRow(x); } else html += stopRow(x);
+    // right in the box: add a flight or drive before or after this travel day's legs
+    if (x.leg.id === t.legs[t.legs.length - 1].id) { html += `<div class="td-adds"><button class="btn small ghost" data-click="tdLeg" data-arg="${esc(t.legs[0].id + '|before')}">＋ Leg before</button><button class="btn small ghost" data-click="tdLeg" data-arg="${esc(x.leg.id + '|after')}">＋ Leg after</button></div>`; close(); html += stopRow(x); } else html += stopRow(x);
   });
   close();
   const home = tripHome(id, last.date);
