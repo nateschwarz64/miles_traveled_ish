@@ -3401,9 +3401,10 @@ function renderWhoBar() {
   // the two sides of the family (Schwarz, Larson): everyone on that side, and anyone on both
   const sides = X().twoSides ? ['1', '2'].map(k => [String(X().sideNames[k]).replace(/\s+side$/i, ''), X().family.filter(p => sidesOf(p).includes(k) && hereBy(p.id, ref)).map(p => p.id)]).filter(([, ids]) => ids.length) : [];
   const quick = [['Just ' + firstName(me), [me]], ['All family', famIds]].concat(sides, groups
-    // family groups only (not travel teams), and not one that just repeats a side ("Schwarz family" next to "Schwarz")
-    .filter(g => g.m.every(m => X().family.some(p => p.id === m)) && !sides.some(([l]) => String(g.p.name).toLowerCase().startsWith(l.toLowerCase())))
-    .map(g => ['👥 ' + String(g.p.name).replace(/[\s-]*\d*$/, ''), g.m]));
+    // family groups only (not travel teams). One named like a side ("Schwarz family", the original six) says how many,
+    // so it reads apart from the side's button (everyone on that side, in-laws and grandkids too)
+    .filter(g => g.m.every(m => X().family.some(p => p.id === m)))
+    .map(g => { const n = String(g.p.name).replace(/[\s-]*\d*$/, ''); return ['👥 ' + n + (sides.some(([l]) => n.toLowerCase().startsWith(l.toLowerCase())) ? ` (${g.m.length})` : ''), g.m]; }));
   const total = houses.reduce((k, h) => k + h.ids.length, 0);
   const box = id => `<label class="who-row" data-name="${esc(String(P0(id).name || '').toLowerCase())}"><input type="checkbox" data-who-box="${esc(id)}" ${on.includes(id) ? 'checked' : ''} style="accent-color:${personColor(P0(id))}"><i style="background:${personColor(P0(id))}"></i><span>${esc(firstName(id))}</span></label>`;
   bar.className = 'map-who side' + (whoFolded ? ' folded' : '');
