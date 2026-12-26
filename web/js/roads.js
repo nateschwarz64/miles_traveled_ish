@@ -4,7 +4,9 @@
 // there is none (across water, a far-fetched detour, the router is down), the leg stays a straight line.
 // Train legs do the same along railway lines, from the free BRouter server's "rail" profile; when it can't find
 // one (a town off the rails, a trip too long for it) they follow the roads instead, which at least keeps them on land.
+// Boat legs follow sea lanes (sea.js), worked out here in the browser, so they aren't kept in the table.
 import { hav } from './util.js';
+import { loadNet, seaRoute } from './sea.js';
 
 const ROAD_MODES = new Set(['Car', 'Bus']);
 const ROUTERS = ['https://router.project-osrm.org/route/v1/driving/', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'];
@@ -22,7 +24,10 @@ export const isRoad = l => ROAD_MODES.has(l.mode);
 // which kind of route a leg follows: 'road' (car, bus), 'rail' (train), or none (flights, boats, hikes, overland)
 export const routeKind = l => ROAD_MODES.has(l.mode) ? 'road' : l.mode === 'Train' ? 'rail' : null;
 const r4 = p => p[0].toFixed(4) + ',' + p[1].toFixed(4);
-export const routeKey = (a, b, kind = 'road') => (kind === 'rail' ? 'rail:' : '') + r4(a) + ';' + r4(b);
+export const routeKey = (a, b, kind = 'road') => (kind === 'road' ? '' : kind + ':') + r4(a) + ';' + r4(b);
+// the shape a leg's line takes: its route kind, or 'sea' for boats (which never change the leg's miles)
+const shapeKind = l => routeKind(l) || (l.mode === 'Boat' ? 'sea' : null);
+const SEA_URL = new URL('../data/sea.json', import.meta.url).href;
 
 // Google's encoded polyline format, which is what OSRM sends back
 export function decode(s, precision = 5) {
@@ -71,7 +76,7 @@ export async function initRoutes(adapter) {
 
 // the points to draw for a leg: the road route if we have it, else the straight line (and ask for the route)
 export function groundPoints(l, a, b) {
-  const kind = routeKind(l); if (!kind) return [a, b];
+  const kind = shapeKind(l); if (!kind) return [a, b];
   const k = routeKey(a, b, kind);
   if (routes.has(k)) return routes.get(k) || [a, b];
   want(k, a, b, kind);
@@ -79,7 +84,7 @@ export function groundPoints(l, a, b) {
 }
 // draw a leg's ground line, and reshape it in place once its road route comes back
 export function watchLine(l, a, b, poly) {
-  const kind = routeKind(l); if (!kind) return poly;
+  const kind = shapeKind(l); if (!kind) return poly;
   const k = routeKey(a, b, kind);
   if (routes.has(k)) return poly;
   if (!lines.has(k)) lines.set(k, new Set());
@@ -87,7 +92,7 @@ export function watchLine(l, a, b, poly) {
   return poly;
 }
 // queue up routes for a set of legs (ends already found), e.g. everything on the map
-export function prefetch(items) { items.forEach(([l, a, b]) => { const kind = routeKind(l); if (a && b && kind) { const k = routeKey(a, b, kind); if (!routes.has(k)) want(k, a, b, kind); } }); }
+export function prefetch(items) { items.forEach(([l, a, b]) => { const kind = shapeKind(l); if (a && b && kind) { const k = routeKey(a, b, kind); if (!routes.has(k)) want(k, a, b, kind); } }); }
 export const pending = () => queue.length;
 let listener = null, progress = null;
 export const onRoutes = fn => { listener = fn; };
@@ -97,6 +102,7 @@ const tell = () => { if (progress) try { progress({ left: queue.length + (busy ?
 
 function want(k, a, b, kind = 'road') {
   if (queued.has(k) || hav(a, b) < 0.3) return;
+  if (kind === 'sea') return wantSea(k, a, b);
   queued.add(k); queue.push({ k, a, b, kind, tries: 0 });
   if (!busy) pump();
 }
@@ -120,6 +126,19 @@ async function pump() {
   }
   busy = false; tell();
   if (listener && changed.length) { const c = changed; changed = []; listener(c); }
+}
+// boats: no router to wait for, just the lanes file (fetched once, the first time a boat leg is drawn)
+const seaJobs = [];
+function wantSea(k, a, b) {
+  queued.add(k); seaJobs.push({ k, a, b });
+  loadNet(SEA_URL).then(() => {
+    const done = seaJobs.splice(0);
+    done.forEach(({ k, a, b }) => {
+      const pts = seaRoute(a, b); routes.set(k, pts);
+      (lines.get(k) || []).forEach(p => { if (pts && p._map) p.setPts ? p.setPts(pts) : p.setLatLngs(pts); }); lines.delete(k);
+    });
+    if (listener && done.length) listener(done.map(j => j.k));
+  }).catch(() => { seaJobs.splice(0).forEach(j => { queued.delete(j.k); lines.delete(j.k); }); });
 }
 async function fetchRoute(a, b) {
   const q = `${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=polyline`;
