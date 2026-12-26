@@ -457,6 +457,8 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 .pop .item { width: 100%; background: none; border: 0; border-bottom: 1px dashed var(--line); font: inherit; color: inherit; text-align: left; cursor: pointer; } .pop .item:last-child { border-bottom: 0; }
 .route .td-block { border: 1.5px solid var(--line); border-left: 4px solid #2a78d6; border-radius: 10px; padding: 4px 10px 4px 6px; margin: 8px 0; background: rgba(42, 120, 214, .05); }
 .route .td-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; padding: 4px 2px 6px 4px; border-bottom: 1px dashed var(--line); margin-bottom: 2px; color: #2a78d6; }
+.route .ins { display: flex; justify-content: center; margin: 2px 0; }
+.route .ins .btn { padding: 3px 12px; font-size: 12px; border-style: dashed; opacity: .85; }
 .route .td-adds { display: flex; gap: 6px; flex-wrap: wrap; padding: 4px 0 4px 4px; border-top: 1px dashed var(--line); margin-top: 2px; }
 .route .td-adds .btn { padding: 4px 10px; font-size: 12px; }
 .route .td-head .s { color: var(--muted); font-size: 12px; }
