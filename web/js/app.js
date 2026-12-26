@@ -392,6 +392,16 @@ function groupWent(gid, t) {
   const went = new Set(tripPeople(t.id));
   return m.every(id => went.has(id));
 }
+// the trip list with a heading wherever the year changes: the year, then that year's trips and miles
+function tripsByYear(list) {
+  const out = []; let k = 0;
+  while (k < list.length) {
+    const y = yearOfTrip(list[k]), run = [];
+    while (k < list.length && yearOfTrip(list[k]) === y) run.push(list[k++]);
+    out.push(`<div class="year-head"><h2>${esc(y || 'No date')}</h2><span class="small muted mono">${run.length} trip${run.length === 1 ? '' : 's'} · ${fmt(sum(run, t => tripMiles(t.id)))} mi</span></div>`, run.map(tripCard).join(''));
+  }
+  return out.join('');
+}
 function renderTrips() {
   const el = $('#page-trips'), P = F();
   // the groups this person is in (families and travel teams), smallest first, each a button after their name
@@ -414,7 +424,7 @@ function renderTrips() {
     <div class="seg" style="margin-bottom:6px">${['All'].concat(years).map(y => `<button class="${UI.tripYear === y ? 'on' : ''}" data-click="tripYear" data-arg="${y}">${y}</button>`).join('')}</div>
     ${types.length ? `<div class="seg" style="margin-bottom:10px">${['All'].concat(types).map(y => `<button class="${UI.tripType === y ? 'on' : ''}" data-click="tripType" data-arg="${esc(y)}">${esc(y === 'All' ? 'All types' : y)}</button>`).join('')}</div>` : ''}
     <div class="small muted mono" style="margin-bottom:8px">${list.length} trips · ${fmt(sum(list, t => tripMiles(t.id)))} miles</div>
-    ${list.map(tripCard).join('') || '<div class="empty">No trips match.</div>'}`;
+    ${tripsByYear(list) || '<div class="empty">No trips match.</div>'}`;
   const s = $('#tripSearch');
   s.oninput = () => { UI.tripQuery = s.value; const pos = s.selectionStart; renderTrips(); after($('#page-trips')); const n = $('#tripSearch'); n.focus(); n.setSelectionRange(pos, pos); };
 }
