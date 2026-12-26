@@ -480,3 +480,26 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 @keyframes voice-on { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .voice-bar i { animation: none; } }
 .fly-voices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; pointer-events: auto; } .fly-voices .btn { background: rgba(13,16,24,.8); color: #fff; border: 1px solid rgba(255,255,255,.5); }
+
+/* the names list beside the map (a column on the left on a computer, along the bottom on a phone) */
+.map-who.side { gap: 8px; }
+.map-who .who-head { display: flex; align-items: flex-start; gap: 8px; } .map-who .who-head b { display: block; font-size: 16px; line-height: 1.25; } .map-who .who-head span { font-size: 13px; color: var(--muted); }
+.map-who .who-go { display: flex; gap: 6px; } .map-who .who-go .btn { flex: 1; }
+.map-who .who-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.map-who.folded .who-body { display: none; }
+.map-who .who-quick { display: flex; flex-wrap: wrap; gap: 5px; } .map-who .who-quick .who-chip { min-height: 30px; padding: 2px 10px; font-size: 13px; }
+.map-who #whoQ { width: 100%; padding: 6px 10px; }
+.map-who .who-list { overflow-y: auto; min-height: 0; flex: 1; }
+.who-house { margin-bottom: 8px; } .who-house-h { display: flex; justify-content: space-between; align-items: center; font-size: 11px; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 2px 0; }
+.who-house-h button { border: 0; background: none; color: var(--accent); font: inherit; text-transform: none; letter-spacing: 0; font-size: 12px; cursor: pointer; padding: 4px 2px; }
+.who-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; cursor: pointer; } .who-row input { margin: 0; width: 16px; height: 16px; } .who-row i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+@media (min-width: 900px) {
+  .map-who.side { left: 10px; right: auto; top: 10px; bottom: 16px; width: 250px; }
+  .map-who.side.folded { bottom: auto; }
+  #mapWrap:has(.map-who.side) .leaflet-top.leaflet-left { margin-left: 260px; }
+}
+@media (max-width: 899px) { .map-who.side { max-height: 46vh; } }
+@media (min-width: 1200px) { #mapWrap.fullscreen .map-who.side { width: 320px; } #mapWrap.fullscreen .who-row { font-size: 18px; } #mapWrap.fullscreen .map-who .who-head b { font-size: 22px; } }
+.map-who label.who-row { margin: 0; padding: 3px 0; min-height: 0; font-weight: 500; color: var(--text); }
+.map-who.side .seg { display: flex; flex-wrap: nowrap; } .map-who.side .seg button { flex: 1; padding: 5px 6px; font-size: 13px; white-space: nowrap; }
+@media (min-width: 900px) { #mapWrap:has(.map-who.side) .road-note { margin-left: 260px; } }
