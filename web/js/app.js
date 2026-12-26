@@ -811,7 +811,8 @@ function nextStop(id, prefill = {}) {
       rows.forEach((r, i) => {
         const q = k => r.querySelector(`[data-k="${k}"]`), prev = i ? rows[i - 1].querySelector('[data-k="to"]').value : g('from').value;
         const a = llOf(prev), b = llOf(q('to').value);
-        if (!r.dataset.picked && a && b) q('mode').value = hav(a, b) > 500 ? 'Flight' : 'Car';
+        const atSea = v => { const c = X().place[v] || picked[v]; return !!c && !c.country && !!c.latlong; };
+        if (!r.dataset.picked && a && b) q('mode').value = atSea(prev) || atSea(q('to').value) ? 'Boat' : hav(a, b) > 500 ? 'Flight' : 'Car';
         const fl = q('mode').value === 'Flight';
         r.querySelector('.ap').style.display = fl ? '' : 'none';
         r.querySelector('.aphint').textContent = fl ? airportHint(q('from_airport').value, q('to_airport').value) : '';
@@ -851,7 +852,9 @@ function nextStop(id, prefill = {}) {
       const home = tripHome(id, r.date);
       // the last place you stayed now runs right up to this travel day (or stops there, if you left earlier)
       const ls = tripStops(id).last.stay;
-      if (ls && samePlace(ls.place, start) && !samePlace(start, home)) {
+      // out and back to the same place on one trip (a boat out to sea and back, a day trip): the stay there is left as it is
+      const roundTrip = legsIn.length > 1 && samePlace(legsIn[legsIn.length - 1].to, start) && !samePlace(start, home);
+      if (ls && !roundTrip && samePlace(ls.place, start) && !samePlace(start, home)) {
         if (ls.leave < r.date) await setNights(id, ls.leave, daysBetween(ls.leave, r.date), ls.place, !!ls.in_transit);
         else if (ls.leave > r.date) { const a = ls.arrive > r.date ? ls.arrive : r.date; await setNights(id, a, daysBetween(a, ls.leave), null, false); }
       }
@@ -874,7 +877,7 @@ function nextStop(id, prefill = {}) {
       const to = cur, backHome = samePlace(to, home);
       // nights at the new place: up to the next travel day already in the trip. Only "Just save" stretches them to
       // the trip's end; otherwise one night stands in until the next travel day fills in the rest.
-      const n = r.pass || backHome ? 0 : nightsUntilNext(id, arr, to, go === 'done');
+      const n = r.pass || backHome || roundTrip ? 0 : nightsUntilNext(id, arr, to, go === 'done');
       if (n) await setNights(id, arr, n, to, false);
       toast(n ? `Added ${to.split(',')[0]}, ${n} night${n === 1 ? '' : 's'}` : `Added ${to.split(',')[0]}`); closeSheet(); refresh();
       if (go === 'next' && !backHome) nextStop(id, { from: to, date: n ? addDays(arr, n) : arr, title: 'Next place' });
@@ -990,6 +993,8 @@ async function placeFor(name) {
     if (options) return options[0].cand ? saveCand(options[0].cand) : options[0].value;
     name = find;
   }
+  if (SEA.test(name) && !D().places.some(p => p.place.toLowerCase() === name.toLowerCase()))
+    throw new Error(`Out at sea? Type "${name}" again and pick 🌊 Out at sea from the list, then tap the water on the map.`);
   const parts = name.split(',').map(x => x.trim()).filter(Boolean), first = parts[0], qual = parts.slice(1).join(', ').toLowerCase();
   // one of your places, typed in full, or just its town ("Vail" for "Vail, Colorado"), unless the name is a country on its own
   const lc = name.toLowerCase(), mine = D().places.find(p => p.place.toLowerCase() === lc) || (!qual && knownCountry(first) ? null : D().places.find(p => p.place.toLowerCase().startsWith(lc + ',')));
@@ -1090,7 +1095,7 @@ async function whatsAt(lat, lon) {
   if (!j) return null;
   const g = addressToPlace(j.address || {}), country = knownCountry(g.country) || null, state = country === 'United States' ? g.state : null, tail = state || (country === 'United States' ? '' : country);
   const named = n => [n, tail].filter(Boolean).join(', ');
-  return { latlong: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, city: g.city || null, state, country, named, town: g.city ? named(g.city) : country, spot: j.name && j.name !== g.city ? named(j.name) : null, label: j.display_name || '' };
+  return { sea: !(j.address || {}).country, latlong: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, city: g.city || null, state, country, named, town: g.city ? named(g.city) : country, spot: j.name && j.name !== g.city ? named(j.name) : null, label: j.display_name || '' };
 }
 // A pasted link: the places it could mean, best first (the name Google gives it, a place of yours right there, the town),
 // or { find } when it only has a name to look up
@@ -1149,6 +1154,7 @@ function choosePlace(i) {
   const inp = dropFor; if (!inp) return;
   if (i === 'map') { hideDrop(); return mapPick(null, inp); }
   const it = (placeDrop()._items || [])[+i]; if (!it) return;
+  if (it.sea) { hideDrop(); return mapPick(null, inp, { sea: true }); }
   if (it.cand) picked[it.value] = it.cand;
   setPlaceValue(inp, it.value); hideDrop();
 }
@@ -1161,6 +1167,7 @@ function placeInput(inp) {
   if (inp._quiet) { inp._quiet = false; return; }
   const link = parseMapsLink(inp.value); if (link) return linkInput(inp, link);
   const q = inp.value.trim(), mine = localPlaces(q).map(p => ({ value: p.place, html: `<b>${esc(p.place)}</b><small>one of your places</small>` }));
+  if (SEA.test(q)) mine.unshift({ sea: true, html: '<b>🌊 Out at sea</b><small>tap the spot on the map; it won\'t count as a country</small>' });
   const look = q.length >= 3 && !X().place[q] && !picked[q];
   showDrop(inp, mine, look ? 'Searching the map…' : '');
   if (!look) return;
@@ -1207,7 +1214,15 @@ addEventListener('resize', () => placeDropAt());
 // Tap the map to pick a place: the town it's in is named for you, or name the exact spot (a campground, a church).
 // A "Map spot (lat, long)" box (data-spot on the link) gets the same map, and the tapped spot goes straight into it.
 const spotLink = '<a href="#" data-click="mapPick" data-spot="1">📍 Pick it on the map</a>';
-function mapPick(_, el) {
+// Open water (international waters, a cruise at sea) is in no country: tapping it makes a place with no country,
+// named for the nearest of your towns ("International waters off Cancún"), so it never counts as a country.
+const SEA = /^(international waters?|open (sea|ocean|water)|high seas|(out )?at sea|out to sea|the (sea|ocean))\b/i;
+function seaName(ll) {
+  let best = null, d = 400;
+  D().places.forEach(p => { const q = X().ll[p.place]; if (!q || !p.country || p.kind === 'spot') return; const k = hav(ll, q); if (k < d) { d = k; best = p.place; } });
+  return best ? `International waters off ${best.split(',')[0]}` : 'International waters';
+}
+function mapPick(_, el, opt = {}) {
   const spotMode = !!(el && el.dataset && el.dataset.spot);
   const inp = el && el.tagName === 'INPUT' ? el : spotMode ? (el.closest('form') || document).querySelector('input[name="latlong"]')
     : el && (el.closest('div').parentElement || document).querySelector('input[data-place],input[list="placesList"]');
@@ -1217,7 +1232,7 @@ function mapPick(_, el) {
   const box = document.createElement('div'); box.className = 'map-pick';
   box.innerHTML = `<div class="mp-card"><div class="mp-top"><input id="mpSearch" placeholder="Search, or paste a Google Maps link…" autocomplete="off"><button type="button" class="btn small" id="mpGo">Find</button><button type="button" class="icon" id="mpClose" aria-label="Close">✕</button></div>
     <div id="mpResults" class="mp-results"></div><div id="mpMap" class="mp-map"></div>
-    <div class="mp-bottom"><div class="tiny muted" id="mpWhere">Tap the map where it is.</div>
+    <div class="mp-bottom"><div class="tiny muted" id="mpWhere">${opt.sea ? 'Tap the water where the boat went.' : 'Tap the map where it is.'}</div>
       <div id="mpName" style="display:none"><label for="mpNameIn">Call it</label><input id="mpNameIn" autocomplete="off"><div id="mpChips" class="mp-chips"></div>
       <button type="button" class="btn" id="mpUse" style="width:100%;margin-top:10px">Use this place</button></div></div></div>`;
   document.body.appendChild(box);
@@ -1234,7 +1249,14 @@ function mapPick(_, el) {
     const seq = ++rseq; box.querySelector('#mpWhere').textContent = 'Finding what\'s there…';
     const at = await whatsAt(lat, lon); if (seq !== rseq) return;
     if (spotMode) { cand = at || { latlong: `${lat.toFixed(5)}, ${lon.toFixed(5)}` }; box.querySelector('#mpWhere').textContent = (at && at.label) || cand.latlong; box.querySelector('#mpName').style.display = ''; return; }
-    if (!at || !at.country) { cand = null; box.querySelector('#mpWhere').textContent = at ? 'That spot isn\'t in a country on your list. Try tapping on land.' : 'Couldn\'t look that spot up (offline?). Try again.'; box.querySelector('#mpName').style.display = 'none'; return; }
+    if (at && at.sea) {
+      // out on the water: a place with no country
+      const nm = seaName([lat, lon]); cand = { sea: true, latlong: at.latlong, city: null, state: null, country: null, town: nm };
+      box.querySelector('#mpWhere').textContent = 'Out at sea, not in any country. It won\'t count as a country visited.';
+      box.querySelector('#mpChips').innerHTML = uniq([nm, 'International waters']).map(c => `<button type="button" class="chip" data-v="${esc(c)}">${esc(c)}${X().place[c] ? ' ✓' : ''}</button>`).join('');
+      box.querySelector('#mpNameIn').value = nm; box.querySelector('#mpName').style.display = ''; return;
+    }
+    if (!at || !at.country) { cand = null; box.querySelector('#mpWhere').textContent = at ? 'That spot isn\'t in a country on your list.' : 'Couldn\'t look that spot up (offline?). Try again.'; box.querySelector('#mpName').style.display = 'none'; return; }
     cand = at; box.querySelector('#mpWhere').textContent = at.label || at.town;
     const mine = (opts || []).map(o => o.value), town = mine[0] || at.town, chips = uniq(mine.concat([X().place[at.town] ? at.town : null, at.town, at.spot].filter(Boolean)));
     box.querySelector('#mpChips').innerHTML = chips.map(c => `<button type="button" class="chip" data-v="${esc(c)}">${esc(c)}${X().place[c] ? ' ✓' : ''}</button>`).join('');
@@ -1263,10 +1285,11 @@ function mapPick(_, el) {
     }
     const name = box.querySelector('#mpNameIn').value.trim(); if (!cand || !name) return;
     // a place you already have is used as it is; a new name gets its own pin here, inside its town if you have that town
-    if (!X().place[name]) picked[name] = { place: name, city: cand.city, state: cand.state, country: cand.country, latlong: cand.latlong, parent: name !== cand.town ? cand.town : null };
+    if (!X().place[name]) picked[name] = { place: name, city: cand.city, state: cand.state, country: cand.country, latlong: cand.latlong, parent: name !== cand.town && !cand.sea ? cand.town : null };
     close(); setPlaceValue(inp, name); inp.focus(); hideDrop();
   };
   if (!near) box.querySelector('#mpSearch').focus();
+  if (opt.sea && near) m.setView(near, 9);
 }
 // a new place's town, state and country fill in from the spot when they're still empty
 function fillTown(f, at) {
@@ -1576,7 +1599,7 @@ function placeForm({ id, prefill, after: then } = {}) {
   const countries = D().countries.map(c => c.country).sort();
   openSheet(id ? 'Edit place' : 'New place', `${datalists()}<form id="placeF">
     <div class="two">${field({ k: 'city', label: 'City or town', value: p.city })}${field({ k: 'state', label: 'US state', value: p.state })}</div>
-    ${field({ k: 'country', label: 'Country', type: 'select', options: [''].concat(countries), value: p.country })}
+    ${field({ k: 'country', label: 'Country', type: 'select', options: [['', '— none (out at sea) —']].concat(countries), value: p.country || '' })}
     ${field({ k: 'latlong', label: 'Map spot (lat, long)', value: p.latlong, ph: '38.83, -104.82, or a Google Maps link', hint: `${spotLink} · <a href="#" id="useHere">Use where I am now</a>` })}
     ${field({ k: 'parent', label: 'Inside a town? (optional)', value: p.parent, list: 'placesList', ph: 'For a spot like a church or a house: its town', hint: 'A spot keeps its own pin; its nights and stats count for the town.' })}
     ${id ? '' : field({ k: 'place', label: 'Name (optional)', value: p.place, ph: 'Leave blank for "City, State" or "City, Country"' })}
@@ -1592,10 +1615,11 @@ function placeForm({ id, prefill, after: then } = {}) {
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f);
       if (S.dbVersion >= 19) { if (rec.parent) { rec.parent = await placeFor(rec.parent); if (!rec.parent) throw new Error('Pick the town it\'s in.'); rec.kind = 'spot'; } else rec.kind = 'town'; } else delete rec.parent;
-      if (!rec.country) throw new Error('Pick a country.');
+      if (!rec.country && !rec.latlong) throw new Error('Pick a country. For a place out at sea, leave it on none and give it a map spot.');
+      if (!rec.country) { rec.country = null; rec.city = rec.city || null; }
       if (rec.latlong && !parseLL(rec.latlong)) throw new Error('The map spot should look like 38.83, -104.82');
       if (rec.country !== 'United States') rec.state = null;
-      rec.place = id || rec.place || [rec.city, rec.country === 'United States' ? rec.state : rec.country].filter(Boolean).join(', ');
+      rec.place = id || rec.place || [rec.city, rec.country === 'United States' ? rec.state : rec.country].filter(Boolean).join(', ') || seaName(parseLL(rec.latlong));
       if (!id && X().place[rec.place]) throw new Error(`"${rec.place}" already exists.`);
       await save('places', rec); toast('Place saved'); closeSheet();
       if (then) then(rec.place); else refresh();
