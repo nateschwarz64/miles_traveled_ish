@@ -1402,7 +1402,8 @@ function tripForm(id, prefill) {
         // rows that follow the trip change by themselves; the few with their own list (someone left early) get the same change
         if (add.length || drop.length) for (const t of ['legs', 'stays', 'summits']) {
           const rows = ((t === 'legs' ? X().legsByTrip : t === 'stays' ? X().staysByTrip : X().summitsByTrip).get(id) || []).filter(r => (r.ownPeople || []).length);
-          if (rows.length) await saveMany(t, rows.map(r => ({ id: r.id, trip_id: r.trip_id, people: uniq(r.ownPeople.filter(p => !drop.includes(p)).concat(add)) })));
+          // whole rows: an upsert with only some columns is checked as a new row first, and a night with no place fails
+          if (rows.length) await saveMany(t, rows.map(r => { const o = Object.assign({}, r, { people: uniq(r.ownPeople.filter(p => !drop.includes(p)).concat(add)) }); delete o.created_at; return o; }));
         }
         toast(moved ? `Saved. ${moved} thing${moved === 1 ? '' : 's'} in the trip moved to fit the new dates` : 'Saved'); closeSheet(); refresh();
       }
