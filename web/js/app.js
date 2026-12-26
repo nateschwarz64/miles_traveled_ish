@@ -448,8 +448,10 @@ function fitWorld(places, opts = {}, pts = places) {
   if (e - w < .02 && n - s < .02) return map.setView(b.getCenter(), Math.min(12, opts.maxZoom || 12));
   // a frame later, so a replay's bar along the bottom is drawn by then and nothing is fitted in under it
   requestAnimationFrame(() => {
-    const under = Math.max(0, ...['#replayBar', '#mapWho'].map(q => $(q)).filter(b => b && b.offsetHeight).map(b => b.offsetHeight + 16)), pad = 24;
-    map.fitBounds(b, Object.assign({ paddingTopLeft: [pad, pad], paddingBottomRight: [pad, pad + under], maxZoom: 12 }, opts));
+    // the names list sits along the bottom on a phone but down the left on a wider screen: keep clear of it on that side
+    const who = $('#mapWho'), side = who && who.offsetHeight && who.classList.contains('side') && matchMedia('(min-width: 900px)').matches;
+    const under = Math.max(0, ...['#replayBar', side ? '' : '#mapWho'].filter(Boolean).map(q => $(q)).filter(b => b && b.offsetHeight).map(b => b.offsetHeight + 16)), pad = 24, left = side ? who.offsetWidth + 20 : 0;
+    map.fitBounds(b, Object.assign({ paddingTopLeft: [pad + left, pad], paddingBottomRight: [pad, pad + under], maxZoom: 12 }, opts));
   });
 }
 // (the photo map's pins aren't drawn on the side copies, so it fits its own way)
