@@ -3281,14 +3281,16 @@ function renderWhoBar() {
   const bar = $('#mapWho'), V = mapView(), list = bar.querySelector('.who-list'), at = list ? list.scrollTop : 0, typing = document.activeElement && document.activeElement.id === 'whoQ';
   if (X().family.length < 2) { bar.className = 'hidden'; return; }
   const n = V.trips.filter(t => mapInYear(t.start_date) || mapInYear(t.end_date)).length, on = V.ids, houses = whoHouses();
-  const me = S.me && X().person[S.me.id] ? S.me.id : S.focus, famIds = X().family.map(p => p.id);
-  const groups = D().people.filter(p => p.kind === 'group').map(p => ({ p, m: membersAt(p.id, S.today).filter(m => X().seen(m)) })).filter(g => g.m.length > 1).sort((a, b) => b.m.length - a.m.length);
+  // families change: the buttons take who was in each family at the end of the year the map shows (today for all years)
+  const ref = mapOpts.year === 'All' ? S.today : (`${mapOpts.year}-12-31` < S.today ? `${mapOpts.year}-12-31` : S.today);
+  const me = S.me && X().person[S.me.id] ? S.me.id : S.focus, famIds = X().family.map(p => p.id).filter(id => hereBy(id, ref));
+  const groups = D().people.filter(p => p.kind === 'group').map(p => ({ p, m: membersAt(p.id, ref).filter(m => X().seen(m)) })).filter(g => g.m.length > 1).sort((a, b) => b.m.length - a.m.length);
   const same = ids => ids.length === on.length && ids.every(x => on.includes(x));
   // the two sides of the family (Schwarz, Larson): everyone on that side, and anyone on both
-  const sides = X().twoSides ? ['1', '2'].map(k => [String(X().sideNames[k]).replace(/\s+side$/i, ''), X().family.filter(p => sidesOf(p).includes(k)).map(p => p.id)]).filter(([, ids]) => ids.length) : [];
+  const sides = X().twoSides ? ['1', '2'].map(k => [String(X().sideNames[k]).replace(/\s+side$/i, ''), X().family.filter(p => sidesOf(p).includes(k) && hereBy(p.id, ref)).map(p => p.id)]).filter(([, ids]) => ids.length) : [];
   const quick = [['Just ' + firstName(me), [me]], ['All family', famIds]].concat(sides, groups
     // family groups only (not travel teams), and not one that just repeats a side ("Schwarz family" next to "Schwarz")
-    .filter(g => g.m.every(m => famIds.includes(m)) && !sides.some(([l]) => String(g.p.name).toLowerCase().startsWith(l.toLowerCase())))
+    .filter(g => g.m.every(m => X().family.some(p => p.id === m)) && !sides.some(([l]) => String(g.p.name).toLowerCase().startsWith(l.toLowerCase())))
     .map(g => ['👥 ' + String(g.p.name).replace(/[\s-]*\d*$/, ''), g.m]));
   const total = houses.reduce((k, h) => k + h.ids.length, 0);
   const box = id => `<label class="who-row" data-name="${esc(String(P0(id).name || '').toLowerCase())}"><input type="checkbox" data-who-box="${esc(id)}" ${on.includes(id) ? 'checked' : ''} style="accent-color:${personColor(P0(id))}"><i style="background:${personColor(P0(id))}"></i><span>${esc(firstName(id))}</span></label>`;
@@ -3297,7 +3299,7 @@ function renderWhoBar() {
     <div class="who-go"><button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="btn small ghost" data-click="onDate" title="Where everyone was on any date">📅 Pick a date</button></div>
     <div class="who-body">
     ${V.many ? `<div class="seg">${[['', 'Together'], ['1', "Everyone's trips"]].map(([v, l]) => `<button class="${V.apart === !!v ? 'on' : ''}" data-apart="${v}">${l}</button>`).join('')}</div>` : ''}
-    <div class="who-quick">${quick.map(([l, ids], k) => `<button type="button" class="who-chip" data-quick="${k}" aria-pressed="${same(ids)}">${esc(l)}</button>`).join('')}</div>
+    ${mapOpts.year === 'All' ? '' : `<div class="small muted">Families as they were in ${esc(mapOpts.year)}</div>`}<div class="who-quick">${quick.map(([l, ids], k) => `<button type="button" class="who-chip" data-quick="${k}" aria-pressed="${same(ids)}">${esc(l)}</button>`).join('')}</div>
     ${total > 10 ? `<input type="search" id="whoQ" placeholder="Find someone" autocomplete="off" value="${esc(whoQ)}">` : ''}
     <div class="who-list">${houses.map((h, k) => { const all = h.ids.every(id => on.includes(id)); return `<div class="who-house"><div class="who-house-h"><span>${esc(h.label)}</span><button type="button" data-house="${k}">${all ? 'none' : 'all'}</button></div>${h.ids.map(box).join('')}</div>`; }).join('')}<p class="small muted who-none" style="display:none">Nobody by that name.</p></div></div>`;
   const filter = () => { const t = whoQ.trim().toLowerCase(); let any = false;
