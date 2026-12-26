@@ -208,6 +208,8 @@ function bars(rows, { onClick, f = fmt, color } = {}) {
     <div class="t" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r[0])}</div>
     <div class="bar"><i data-w="${pct(r[1], max)}" ${color ? `style="background:${color}"` : ''}></i></div><div class="s mono" style="text-align:right;min-width:60px">${f(r[1], r)}</div></div>`).join('')}</div>`;
 }
+// every place a trip stops at (nights, and both ends of each leg), for trip search
+const tripStopNames = id => uniq((X().staysByTrip.get(id) || []).map(s => s.place).concat((X().legsByTrip.get(id) || []).flatMap(l => [l.from_place, l.to_place])).filter(Boolean)).join(' ');
 function tripPeople(id) { return uniq(tripWho(id).concat(((X().trip[id] || {}).groups || []), (X().legsByTrip.get(id) || []).concat(X().staysByTrip.get(id) || [], X().summitsByTrip.get(id) || []).flatMap(r => r.people || []))); }
 function tripCard(t) {
   const miles = tripMiles(t.id), who = tripPeople(t.id).filter(p => P0(p).kind !== 'group');
@@ -403,7 +405,7 @@ function renderTrips() {
   const typeOk = t => UI.tripType === 'All' || (UI.tripType === 'Hikes' ? isHikeTrip(t) : t.trip_type === UI.tripType);
   const q = UI.tripQuery.toLowerCase();
   const list = list0.filter(t => (UI.tripYear === 'All' || yearOfTrip(t) === UI.tripYear) && typeOk(t)
-    && (!q || [t.name, t.place, t.organization, tripCountries(t.id).join(' '), tripPeople(t.id).map(id => P0(id).name).join(' ')].join(' ').toLowerCase().includes(q)))
+    && (!q || [t.name, t.place, t.organization, tripCountries(t.id).join(' '), tripPeople(t.id).map(id => P0(id).name).join(' '), tripStopNames(t.id)].join(' ').toLowerCase().includes(q)))
     .sort((a, b) => String(b.start_date || '') < String(a.start_date || '') ? -1 : 1);
   el.innerHTML = `<div class="row between"><h1>Trips</h1><div class="row" style="gap:8px"><button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="btn small" data-click="newTrip">+ New trip</button></div></div>
     <input type="search" id="tripSearch" placeholder="Search trips, places, countries, people" value="${esc(UI.tripQuery)}" style="margin:8px 0">
