@@ -375,9 +375,28 @@ function nerd(P) {
 }
 
 // ------------------------------------------------------------------ TRIPS
+// a group's button name, as the map's names list shows it: no trailing count, and one named like a side
+// ("Schwarz family", the original six) says how many so it reads apart from the side's button
+function groupLabel(g, n = (g.members || []).length) {
+  const name = String(g.name).replace(/[\s#-]*\d*$/, '');
+  const sides = X().twoSides ? ['1', '2'].map(k => String(X().sideNames[k]).replace(/\s+side$/i, '').toLowerCase()) : [];
+  return name + (sides.some(l => l && name.toLowerCase().startsWith(l)) ? ` (${n})` : '');
+}
+// a group's trips: ones tagged with the group, or where everyone in it then (born and in the family by then) went
+function groupWent(gid, t) {
+  if ((t.groups || []).includes(gid) || ((X().trip[t.id] || {}).people || []).includes(gid)) return true;
+  const m = membersAt(gid, t.start_date).filter(id => bornBy(id, t.start_date));
+  if (m.length < 2) return false;
+  const went = new Set(tripPeople(t.id));
+  return m.every(id => went.has(id));
+}
 function renderTrips() {
   const el = $('#page-trips'), P = F();
-  const list0 = UI.tripWho === 'family' ? X().sideTrips : P.allTrips;
+  // the groups this person is in (families and travel teams), smallest first, each a button after their name
+  const myGroups = D().people.filter(g => g.kind === 'group' && (g.members || []).includes(S.focus) && (g.members || []).length > 1)
+    .sort((a, b) => a.members.length - b.members.length || String(a.name).localeCompare(String(b.name)));
+  if (UI.tripWho.startsWith('g:') && !myGroups.some(g => 'g:' + g.id === UI.tripWho)) UI.tripWho = 'mine';
+  const list0 = UI.tripWho === 'family' ? X().sideTrips : UI.tripWho.startsWith('g:') ? X().sideTrips.filter(t => groupWent(UI.tripWho.slice(2), t)) : P.allTrips;
   const years = uniq(list0.map(yearOfTrip).filter(Boolean)).sort().reverse();
   // "Hikes" also catches trips with a hike leg or a summit, whatever their type
   const types = uniq(list0.map(t => t.trip_type).filter(x => x && x !== 'Hike').concat(list0.some(isHikeTrip) ? ['Hikes'] : []));
@@ -389,7 +408,7 @@ function renderTrips() {
   el.innerHTML = `<div class="row between"><h1>Trips</h1><div class="row" style="gap:8px"><button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="btn small" data-click="newTrip">+ New trip</button></div></div>
     <input type="search" id="tripSearch" placeholder="Search trips, places, countries, people" value="${esc(UI.tripQuery)}" style="margin:8px 0">
     ${mountainsCard()}
-    ${X().family.length > 1 ? `<div class="seg" style="margin-bottom:6px">${[['mine', esc(P0(S.focus).name)], ['family', X().twoSides && S.side !== 'all' ? 'Whole ' + X().sideNames[S.side] : 'Whole family']].map(([k, v]) => `<button class="${UI.tripWho === k ? 'on' : ''}" data-click="tripWho" data-arg="${k}">${v}</button>`).join('')}</div>` : ''}
+    ${X().family.length > 1 ? `<div class="seg" style="margin-bottom:6px">${[['mine', esc(P0(S.focus).name)]].concat(myGroups.map(g => ['g:' + g.id, '👥 ' + esc(groupLabel(g))]), [['family', X().twoSides && S.side !== 'all' ? 'Whole ' + X().sideNames[S.side] : 'Whole family']]).map(([k, v]) => `<button class="${UI.tripWho === k ? 'on' : ''}" data-click="tripWho" data-arg="${esc(k)}">${v}</button>`).join('')}</div>` : ''}
     <div class="seg" style="margin-bottom:6px">${['All'].concat(years).map(y => `<button class="${UI.tripYear === y ? 'on' : ''}" data-click="tripYear" data-arg="${y}">${y}</button>`).join('')}</div>
     ${types.length ? `<div class="seg" style="margin-bottom:10px">${['All'].concat(types).map(y => `<button class="${UI.tripType === y ? 'on' : ''}" data-click="tripType" data-arg="${esc(y)}">${esc(y === 'All' ? 'All types' : y)}</button>`).join('')}</div>` : ''}
     <div class="small muted mono" style="margin-bottom:8px">${list.length} trips · ${fmt(sum(list, t => tripMiles(t.id)))} miles</div>
@@ -3406,8 +3425,8 @@ function renderWhoBar() {
     .filter(g => g.m.every(m => X().family.some(p => p.id === m)))
     // and after a family whose children have families of their own, the ones still at home, by name ("Bob & Laura"),
     // with no group of their own needed (today's families only)
-    .flatMap(g => { const n = String(g.p.name).replace(/[\s-]*\d*$/, ''), home = mapOpts.year === 'All' && houses.find(h => h.id === g.p.id);
-      const out = [['👥 ' + n + (sides.some(([l]) => n.toLowerCase().startsWith(l.toLowerCase())) ? ` (${g.m.length})` : ''), g.m]];
+    .flatMap(g => { const home = mapOpts.year === 'All' && houses.find(h => h.id === g.p.id);
+      const out = [['👥 ' + groupLabel(g.p, g.m.length), g.m]];
       if (home && home.ids.length > 1 && home.ids.length < g.m.length && !groups.some(x => x.m.length === home.ids.length && home.ids.every(id => x.m.includes(id)))) out.push([home.ids.map(firstName).join(' & ').replace(/ & (?=.* & )/g, ', '), home.ids]);
       return out; }));
   const total = houses.reduce((k, h) => k + h.ids.length, 0);
