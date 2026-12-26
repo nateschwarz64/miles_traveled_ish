@@ -661,6 +661,10 @@ function tripHtml(id) {
 // one ended) are flagged so they can be filled in.
 const townOf = p => (X().place[p] || {}).parent || p;
 const samePlace = (a, b) => !!a && !!b && (a === b || townOf(a) === townOf(b));
+// one leg carries on from another: it starts where that one ended, or close enough (a drive to Denver
+// International Airport, then a flight out of DEN saved as from Colorado Springs; within ~25 miles counts)
+const NEAR_MI = 25;
+const legsMeet = (p, l) => samePlace(p.to_place, l.from_place) || (() => { const a = legEnds(p)[1], b = legEnds(l)[0]; return !!(a && b && hav(a, b) < NEAR_MI); })();
 function homeOn(d, pid = S.focus) { const hs = homesLived(pid).filter(h => !d || h.from_date <= d); return (hs[hs.length - 1] || {}).place || ''; }
 // home for a trip: whoever you're viewing if they went, otherwise the first person on it with a home logged
 // (filling in a trip for someone else used to start from a blank place and fail to save)
@@ -675,7 +679,8 @@ function tripStops(id) {
   const start = legs.length ? legs[0].from_place : (stays[0] || {}).place, out = [{ kind: 'start', place: start, date: legs.length ? legs[0].date : (stays[0] || {}).arrive }];
   let cur = start;
   legs.forEach((l, i) => {
-    if (cur && l.from_place && !samePlace(l.from_place, cur)) out.push({ kind: 'gap', from: cur, to: l.from_place, date: l.date });
+    const pl = legs[i - 1];
+    if (cur && l.from_place && (pl ? !legsMeet(pl, l) : !samePlace(l.from_place, cur))) out.push({ kind: 'gap', from: cur, to: l.from_place, date: l.date });
     const arr = l.end_date || l.date, fits = s => !used.has(s.id) && s.arrive >= l.date && s.arrive <= addDays(arr, 1);
     const st = stays.find(s => fits(s) && s.place === l.to_place) || stays.find(s => fits(s) && samePlace(s.place, l.to_place) && !legs.slice(i + 1).some(n => n.to_place === s.place && n.date <= s.arrive));
     if (st) used.add(st.id);
@@ -1433,6 +1438,7 @@ function legForm({ id, trip, prefill, title, onSaved } = {}) {
     <div class="two">${field({ k: 'from_place', label: 'From place', value: l.from_place, list: 'placesList' })}${field({ k: 'to_place', label: 'To place', value: l.to_place, list: 'placesList', hint: placeHint })}</div>
     <div class="two">${field({ k: 'date', label: 'Date', type: 'date', value: l.date })}${field({ k: 'miles', label: 'Miles', type: 'number', value: l.miles, hint: '<span id="milesHint"></span>' })}</div>
     ${field({ k: 'overnight', label: '', type: 'check', text: overnightText, value: overnightLeg(l) })}
+    ${id ? '' : `<div data-skip id="apDrives">${field({ k: 'drive_to', label: '', type: 'check', text: '🚗 Drove to the airport first (adds the drive from "From place")', value: false })}${field({ k: 'drive_from', label: '', type: 'check', text: '🚗 Drove from the airport after (adds the drive to "To place")', value: false })}</div>`}
     ${id ? '' : `<div data-skip>${field({ k: 'back', label: '', type: 'check', text: 'Came back the same way', value: !!l.back })}
       <div id="backBits" style="display:${l.back ? '' : 'none'}">${field({ k: 'back_date', label: 'Came back on', type: 'date', value: l.back_date || (isDate(l.date) ? addDays(l.date, 1) : '') })}
       <div class="tiny muted">Adds the ride back too, and the nights there in between.</div></div></div>`}
@@ -1447,6 +1453,7 @@ function legForm({ id, trip, prefill, title, onSaved } = {}) {
     const sync = () => {
       const mode = g('mode').value, fa = findAirport(g('from_airport').value).code || '', ta = findAirport(g('to_airport').value).code || '';
       body.querySelector('#flightBits').style.display = mode === 'Flight' ? '' : 'none';
+      const ad = body.querySelector('#apDrives'); if (ad) ad.style.display = mode === 'Flight' ? '' : 'none';
       if (mode === 'Flight') {
         [['from', fa], ['to', ta]].forEach(([side, c]) => { const a = X().airport[c]; if (a && !g(side + '_place').value) g(side + '_place').value = a.place || ''; });
         body.querySelector('#apHint').textContent = airportHint(g('from_airport').value, g('to_airport').value);
@@ -1477,6 +1484,7 @@ function legForm({ id, trip, prefill, title, onSaved } = {}) {
     f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
     f.onsubmit = e => { e.preventDefault(); submit(async () => {
       const rec = readForm(f), back = !id && g('back').checked ? g('back_date').value : null;
+      const driveTo = !id && rec.mode === 'Flight' && g('drive_to').checked, driveFrom = !id && rec.mode === 'Flight' && g('drive_from').checked;
       if (back != null && (!isDate(rec.date) || !isDate(back) || back < rec.date)) throw new Error('Pick the day you came back (the same day or later).');
       if (rec.mode === 'Flight') { rec.from_airport = airportCode(rec.from_airport); rec.to_airport = airportCode(rec.to_airport); }
       if (S.dbVersion >= 18) rec.miles_source = typedMiles && rec.miles ? 'typed' : (l.miles_source === 'road' && num(rec.miles) === num(l.miles) ? 'road' : 'estimate');
@@ -1495,13 +1503,20 @@ function legForm({ id, trip, prefill, title, onSaved } = {}) {
       const was = overnightLeg(l) && l.date === rec.date;
       rec.end_date = rec.overnight && isDate(rec.date) ? (was ? l.end_date : addDays(rec.date, 1)) : null;
       delete rec.overnight;
+      // the drive to the airport and from it: the flight then runs airport town to airport town
+      const town = c => (X().airport[c] || {}).place || '', drives = [];
+      const car = (from, to, date) => { const a = X().ll[from], b = X().ll[to]; return { id: newId(), trip_id: rec.trip_id, mode: 'Car', date, from_place: from, to_place: to, people: rec.people, date_confidence: rec.date_confidence, miles: a && b ? Math.round(hav(a, b) * 1.25) : null, ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}) }; };
+      if (driveTo) { const t0 = town(rec.from_airport); if (!t0) throw new Error('Pick the airport you flew from, so the drive knows where it went.'); if (!samePlace(t0, rec.from_place)) { drives.push(car(rec.from_place, t0, rec.date)); rec.from_place = t0; } }
+      if (driveFrom) { const t1 = town(rec.to_airport); if (!t1) throw new Error('Pick the airport you landed at, so the drive knows where it started.'); if (!samePlace(t1, rec.to_place)) { drives.push(car(t1, rec.to_place, rec.end_date || rec.date)); rec.to_place = t1; } }
       rec.id = id || newId();
       await save('legs', rec);
+      for (const d of drives) await save('legs', d);
       if (rec.end_date && !was) await overnightNight(Object.assign({}, l, rec));
       if (back) {
         // the same ride the other way, and the nights at the far end in between
         const ret = Object.assign({}, rec, { id: newId(), date: back, end_date: null, from_place: rec.to_place, to_place: rec.from_place, from_airport: rec.to_airport, to_airport: rec.from_airport, name: null, flight_no: null, cost: null });
         await save('legs', ret);
+        for (const d of drives) await save('legs', Object.assign({}, d, { id: newId(), date: back, from_place: d.to_place, to_place: d.from_place }));
         if (rec.trip_id && back > rec.date) await setNights(rec.trip_id, rec.date, daysBetween(rec.date, back), rec.to_place, false);
       }
       if (onSaved) onSaved(rec);
@@ -2367,7 +2382,7 @@ function travelDays(legs) {
     let cur = null;
     orderLegs(ls).forEach(l => {
       const p = cur && cur.legs[cur.legs.length - 1], a = p && arr(p), gap = p ? daysBetween(a, l.date) : -1;
-      const joins = p && samePlace(p.to_place, l.from_place) && gap >= 0 && gap <= 7 && (!gap || Array.from({ length: gap }, (_, k) => addDays(a, k)).every(d => transitNight(tid, p.to_place, d)));
+      const joins = p && legsMeet(p, l) && gap >= 0 && gap <= 7 && (!gap || Array.from({ length: gap }, (_, k) => addDays(a, k)).every(d => transitNight(tid, p.to_place, d)));
       if (joins) { cur.legs.push(l); cur.layNights += gap; if (!gap) cur.connections++; }
       else out.push(cur = { trip_id: tid, legs: [l], layNights: 0, connections: 0 });
     });
@@ -2433,12 +2448,14 @@ async function tdDelete(legId) {
     toast('Travel day deleted'); closeSheet(); refresh();
   });
 }
+// the town a flight's airport is in (Denver for DEN), when the flight is saved from somewhere else
+const apTown = (l, side) => { const a = isFlight(l) && X().airport[l[side + '_airport']]; return a && a.place && !samePlace(a.place, l[side + '_place']) ? a.place : ''; };
 function tdLeg(arg) {
   const i = arg.lastIndexOf('|'), id = arg.slice(0, i), where = arg.slice(i + 1), l = D().legs.find(x => x.id === id); if (!l) return;
   const arr = isDate(l.end_date) && l.end_date > l.date ? l.end_date : l.date, before = where === 'before';
   const prefill = Object.assign({ mode: l.mode, trip_id: l.trip_id || '', people: (l.people || []).slice(), date_confidence: l.date_confidence || null },
-    before ? { date: l.date, to_place: l.from_place, to_airport: isFlight(l) ? l.from_airport : null, from_place: '' }
-      : { date: arr, from_place: l.to_place, from_airport: isFlight(l) ? l.to_airport : null, to_place: '' });
+    before ? { date: l.date, to_place: apTown(l, 'from') || l.from_place, to_airport: isFlight(l) ? l.from_airport : null, from_place: '' }
+      : { date: arr, from_place: apTown(l, 'to') || l.to_place, from_airport: isFlight(l) ? l.to_airport : null, to_place: '' });
   legForm({ trip: l.trip_id, title: before ? 'Leg before this one' : 'Next leg', prefill, onSaved: rec => tdIds.add(rec.id) });
 }
 // the door-to-door time someone remembers is kept on the travel day's first leg
