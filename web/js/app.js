@@ -116,7 +116,7 @@ const onTrip = a => !a || mayTrip(firstOf(a)), onPerson = a => mayPerson(a || S.
 const onHome = a => { const h = D().homes.find(x => x.id === a); return !h || mayPerson(h.person_id); };
 const MAY = {
   editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, joinLeg: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
-  dayLeg: onTrip, retellTrip: onTrip, tripRide: onTrip, insStop: onTrip, dayNight: onTrip, dayExtend: onTrip, askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
+  dayLeg: onTrip, retellTrip: onTrip, tripRide: onTrip, insStop: onTrip, dayNight: onTrip, dayExtend: onTrip, slideDates: onTrip, deleteStop: a => { const r = D().stays.find(x => x.id === a.slice(a.lastIndexOf('|') + 1)); return !r || mayRow(r); }, slideNight: a => onTrip(a.slice(0, a.lastIndexOf('|'))), askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
   editLeg: onRow('legs'), tdLeg: onRow('legs'), tdDelete: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
   editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'), newVoice: a => onTrip(a), deleteClip: a => { const c = D().clips.find(x => x.id === a); return !c || onTrip(c.trip_id); },
   editPerson: a => mayPerson(a) && (!isGroup(a) || isAdmin()), facePhoto: a => mayPerson(a) && (!isGroup(a) || isAdmin()), newHome: onPerson, copyHomes: onPerson, editHome: onHome, deleteHome: onHome, addWish: () => mayPerson(S.focus),
@@ -545,7 +545,7 @@ function dayHtml(id) {
       <div class="row wrap" style="gap:6px"><button class="btn small ghost day-add" data-click="dayLeg" data-arg="${esc(id + '|' + d)}">+ Travel on ${niceDate(d, false)}</button><button class="btn small ghost day-add" data-click="dayPhotos" data-arg="${esc(id + '|' + d)}">+ Photos</button></div></div>`);
   }
   return `<p class="small muted">Tap a night to change where you slept. Tap a flight or drive to edit it, or add travel on any day. Changing a night splits or joins the stays for you.</p>
-    <div class="row wrap" style="gap:8px;margin:8px 0"><button class="btn small ghost" data-click="dayExtend" data-arg="${esc(id + '|-1')}">+ Day before</button><button class="btn small ghost" data-click="dayExtend" data-arg="${esc(id + '|1')}">+ Day after</button></div>
+    <div class="row wrap" style="gap:8px;margin:8px 0"><button class="btn small ghost" data-click="dayExtend" data-arg="${esc(id + '|-1')}">+ Day before</button><button class="btn small ghost" data-click="dayExtend" data-arg="${esc(id + '|1')}">+ Day after</button><button class="btn small ghost" data-click="slideDates" data-arg="${esc(id)}">↔ Slide the dates</button></div>
     <div class="day-jump"><label for="dayJump" class="small">Go to</label><input id="dayJump" type="date" min="${a}" max="${b}" value="${UI.dayJump && UI.dayJump >= a && UI.dayJump <= b ? UI.dayJump : ''}"></div>
     ${rows.join('')}
     ${undated.length ? `<div class="section"><h3>No date yet</h3></div><div class="card list">${undated.map(legRow).join('')}</div>` : ''}`;
@@ -643,6 +643,147 @@ function dayExtend(arg) {
     await save('trips', rec); refresh();
   });
 }
+// ------------------------------------------------------------------ slide dates
+// Change a trip's dates by dragging instead of typing them (Nate: "slide dates on the trip instead of trying to
+// guess from a date field"). The trip is a strip of days: each place's nights are a bar, each travel day a handle
+// sitting where one bar meets the next. Drag a handle and that day's flights and drives move, the nights before
+// it grow or shrink and the nights after it do the opposite. Drag the trip bar on top to move the whole trip.
+// Works with a mouse or a finger; the dates under the strip can still be typed when they're known exactly.
+const SLIDE_W = 34, SLIDE_PAD = 7;
+const rowCopy = r => { const c = Object.assign({}, r, { people: (r.ownPeople || []).slice() }); delete c.created_at; return c; };
+function slideModel(id) {
+  const t = X().trip[id] || {}, r = tripRange(id); if (!r) return null;
+  const tds = travelDays(X().legsByTrip.get(id) || []).sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+  const stays = (X().staysByTrip.get(id) || []).filter(s => isDate(s.arrive) && isDate(s.leave)).sort((a, b) => a.arrive < b.arrive ? -1 : 1);
+  return { id, t, tds, stays, range: r };
+}
+// The days a handle can move: not past the travel day before or after it, and no place's nights below none.
+function slideLimits(m, which) {
+  if (which === 'all') return [-3650, 3650];
+  const td = m.tds[which], prev = m.tds[which - 1], next = m.tds[which + 1];
+  let lo = prev ? daysBetween(td.start, prev.end) : -3650, hi = next ? daysBetween(td.end, next.start) : 3650;
+  m.stays.forEach(s => {
+    // a place keeps at least one night (delete it from the route to drop it)
+    if (s.leave === td.start && !(s.arrive >= td.start)) lo = Math.max(lo, daysBetween(s.leave, s.arrive) + 1);
+    if (s.arrive === td.end && !(s.leave <= td.end)) hi = Math.min(hi, daysBetween(s.arrive, s.leave) - 1);
+  });
+  return [Math.min(lo, 0), Math.max(hi, 0)];
+}
+// What moving travel day `which` (or 'all') by k days changes: new dates for legs, stays, summits and photos.
+function slidePlan(m, which, k) {
+  const sh = d => isDate(d) ? addDays(d, k) : d, legs = [], stays = [], sums = [], pics = [];
+  let [a, b] = m.range;
+  if (which === 'all') {
+    (X().legsByTrip.get(m.id) || []).filter(l => isDate(l.date)).forEach(l => legs.push({ l, date: sh(l.date), end_date: sh(l.end_date) }));
+    m.stays.forEach(s => stays.push({ s, arrive: sh(s.arrive), leave: sh(s.leave) }));
+    (X().summitsByTrip.get(m.id) || []).filter(x => isDate(x.date)).forEach(x => sums.push({ x, date: sh(x.date) }));
+    // a photo's camera time is real; only photos dated by hand move with the trip
+    (X().photosByTrip.get(m.id) || []).filter(p => isDate(p.date) && !p.taken_at).forEach(p => pics.push({ p, date: sh(p.date) }));
+    a = sh(a); b = sh(b);
+  } else {
+    const td = m.tds[which], d = td.start, e = td.end;
+    td.legs.forEach(l => legs.push({ l, date: sh(l.date), end_date: sh(l.end_date) }));
+    m.stays.forEach(s => {
+      if (s.arrive >= d && s.leave <= e) stays.push({ s, arrive: sh(s.arrive), leave: sh(s.leave) }); // a layover night inside the day
+      else if (s.leave === d) stays.push({ s, arrive: s.arrive, leave: sh(s.leave) });
+      else if (s.arrive === e) stays.push({ s, arrive: sh(s.arrive), leave: s.leave });
+    });
+    // the first travel day sets when the trip starts, the last when it ends; anything outside stretches the trip
+    const nd = sh(d), ne = sh(e);
+    if (which === 0 && a === d) a = nd; if (which === m.tds.length - 1 && b === e) b = ne;
+    if (nd < a) a = nd; if (ne > b) b = ne;
+    stays.forEach(x => { if (x.leave > x.arrive) { if (x.arrive < a) a = x.arrive; if (x.leave > b) b = x.leave; } });
+  }
+  return { which, k, legs, stays, sums, pics, a, b };
+}
+async function slideSave(m, p) {
+  if (!p.k) return;
+  if (p.legs.length) await saveMany('legs', p.legs.map(x => Object.assign(rowCopy(x.l), { date: x.date, end_date: x.end_date || null })));
+  for (const x of p.stays.filter(x => x.leave <= x.arrive)) await remove('stays', x.s.id);
+  const keep = p.stays.filter(x => x.leave > x.arrive); if (keep.length) await saveMany('stays', keep.map(x => Object.assign(rowCopy(x.s), { arrive: x.arrive, leave: x.leave })));
+  if (p.sums.length) await saveMany('summits', p.sums.map(x => Object.assign(rowCopy(x.x), { date: x.date })));
+  for (const x of p.pics) await save('photos', { id: x.p.id, path: x.p.path, date: x.date });
+  if (p.a !== m.t.start_date || p.b !== m.t.end_date) { const t = Object.assign({}, m.t, { start_date: p.a, end_date: p.b }); delete t.created_at; await save('trips', t); }
+}
+const slideWhat = (m, which) => which === 'all' ? 'The whole trip' : (() => { const td = m.tds[which]; return `${tdIcons(td)} ${town1(td.from)} → ${town1(td.to)}`; })();
+const slideDay = d => `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(d + 'T12:00:00').getDay()]} ${niceDate(d, false)}`;
+function slideDates(id) {
+  if (!slideModel(id)) return toast('Give the trip a start and end date first (Edit trip).', true);
+  openSheet(() => `${(X().trip[id] || {}).name || 'Trip'} · slide the dates`, () => slideHtml(id), body => slideMount(id, body));
+}
+function slideHtml(id) {
+  const m = slideModel(id); if (!m) return '<div class="empty">This trip has no dates.</div>';
+  const [a, b] = m.range, s0 = addDays(a, -SLIDE_PAD), n = daysBetween(s0, addDays(b, SLIDE_PAD)) + 1;
+  const ticks = []; for (let i = 0; i < n; i++) { const d = addDays(s0, i), dt = new Date(d + 'T12:00:00'), inTrip = d >= a && d <= b;
+    ticks.push(`<div class="sl-day${inTrip ? ' in' : ''}${dt.getDay() === 0 || dt.getDay() === 6 ? ' wk' : ''}" style="left:${i * SLIDE_W}px">${dt.getDate() === 1 || i === 0 ? `<span class="sl-mon">${dt.toLocaleString('en', { month: 'short' })}</span>` : ''}<span class="sl-wd">${'SMTWTFS'[dt.getDay()]}</span><b>${dt.getDate()}</b></div>`); }
+  // nights that overlap (someone stayed somewhere else) go on their own line
+  const lanes = [], lane = s => { let i = lanes.findIndex(end => end <= s.arrive); if (i < 0) { i = lanes.length; lanes.push(''); } lanes[i] = s.leave; return i; };
+  const bars = m.stays.map(s => `<div class="sl-stay${s.in_transit ? ' transit' : ''}" data-stay="${esc(s.id)}" data-click="slideNight" data-arg="${esc(id + '|' + s.arrive)}" style="top:${64 + lane(s) * 34}px" title="${esc(s.place)}"><span></span></div>`).join('');
+  const hs = m.tds.map((td, i) => `<div class="sl-td" data-h="${i}" title="${esc(slideWhat(m, i))}">${tdIcons(td)}</div>`).join('');
+  const h = 64 + Math.max(1, lanes.length) * 34 + 8;
+  return `<p class="small muted">Drag a ✈︎/🚗 handle left or right to move that travel day; the nights on each side follow. Drag the gold bar to move the whole trip. Tap a handle or a night to open it.</p>
+    <div class="sl-tip" id="slTip">&nbsp;</div>
+    <div class="slide-wrap" id="slWrap"><div class="slide" id="slide" style="width:${n * SLIDE_W}px;height:${h}px" data-s0="${s0}">
+      ${ticks.join('')}<div class="sl-trip" data-h="all">⟷ ${esc(m.t.name || 'Trip')}</div>${bars}${hs}</div></div>
+    <div class="section"><h3>Or type a date</h3></div>
+    <div class="card list">
+      <div class="item"><div class="grow"><div class="t">The whole trip starts</div><div class="s">Everything moves with it</div></div><input type="date" class="sl-type" data-h="all" value="${a}"></div>
+      ${m.tds.map((td, i) => `<div class="item"><div class="grow"><div class="t">${esc(slideWhat(m, i))}</div><div class="s">${td.legs.length > 1 ? `${td.legs.length} legs` : esc(legName(td.legs[0]))}</div></div><input type="date" class="sl-type" data-h="${i}" value="${td.start}"></div>`).join('')}
+    </div>`;
+}
+function slideMount(id, body) {
+  const m = slideModel(id), el = body.querySelector('#slide'), wrap = body.querySelector('#slWrap'), tip = body.querySelector('#slTip'); if (!m || !el) return;
+  const s0 = el.dataset.s0, x = d => (daysBetween(s0, d) + 0.5) * SLIDE_W;
+  const draw = p => {
+    const st = new Map((p ? p.stays : []).map(y => [y.s.id, y])), lg = new Map((p ? p.legs : []).map(y => [y.l.id, y]));
+    m.stays.forEach(s => { const b = el.querySelector(`[data-stay="${CSS.escape(s.id)}"]`), y = st.get(s.id), ar = y ? y.arrive : s.arrive, lv = y ? y.leave : s.leave, nn = daysBetween(ar, lv);
+      b.style.left = x(ar) + 'px'; b.style.width = Math.max(0, x(lv) - x(ar)) + 'px'; b.style.display = nn > 0 ? '' : 'none'; b.classList.toggle('moved', !!y);
+      b.firstChild.textContent = `${town1(s.place)} · ${nn}`; });
+    m.tds.forEach((td, i) => { const hd = el.querySelector(`.sl-td[data-h="${i}"]`), l0 = lg.get(td.legs[0].id), z = td.legs[td.legs.length - 1], lz = lg.get(z.id);
+      const d = l0 ? l0.date : td.start, e = lz ? (isDate(lz.end_date) && lz.end_date > lz.date ? lz.end_date : lz.date) : td.end;
+      hd.style.left = (x(d) - 13) + 'px'; hd.style.width = (x(e) - x(d) + 26) + 'px'; hd.classList.toggle('moved', !!l0); });
+    const tb = el.querySelector('.sl-trip'), a = p ? p.a : m.range[0], b = p ? p.b : m.range[1];
+    tb.style.left = x(a) + 'px'; tb.style.width = Math.max(SLIDE_W, x(b) - x(a)) + 'px';
+  };
+  draw(null);
+  if (UI.slideScroll && UI.slideScroll.id === id) wrap.scrollLeft = UI.slideScroll.x;
+  else wrap.scrollLeft = Math.max(0, x(m.range[0]) - 2 * SLIDE_W);
+  const say = (which, k) => {
+    if (!k) return tip.textContent = slideWhat(m, which);
+    const d = which === 'all' ? m.range[0] : m.tds[which].start;
+    tip.textContent = `${slideWhat(m, which)}: ${slideDay(d)} → ${slideDay(addDays(d, k))} (${k > 0 ? '+' : ''}${k} day${Math.abs(k) === 1 ? '' : 's'})`;
+  };
+  const commit = (which, k) => submit(async () => {
+    const p = slidePlan(m, which, k); await slideSave(m, p);
+    UI.slideScroll = { id, x: wrap.scrollLeft };
+    toast(`${slideWhat(m, which)} moved ${Math.abs(k)} day${Math.abs(k) === 1 ? '' : 's'} ${k > 0 ? 'later' : 'earlier'}`); refresh();
+  });
+  el.querySelectorAll('[data-h]').forEach(hd => {
+    const which = hd.dataset.h === 'all' ? 'all' : +hd.dataset.h;
+    let start = null, k = 0;
+    hd.addEventListener('pointerdown', e => { if (e.button > 0) return; start = e.clientX; k = 0; hd.setPointerCapture(e.pointerId); hd.classList.add('drag'); say(which, 0); e.preventDefault(); });
+    hd.addEventListener('pointermove', e => {
+      if (start == null) return;
+      const [lo, hi] = slideLimits(m, which), nk = Math.max(lo, Math.min(hi, Math.round((e.clientX - start) / SLIDE_W)));
+      if (nk !== k) { k = nk; draw(k ? slidePlan(m, which, k) : null); say(which, k); }
+    });
+    const end = e => {
+      if (start == null) return; const moved = Math.abs(e.clientX - start) > 6; start = null; hd.classList.remove('drag');
+      if (k) return commit(which, k);
+      draw(null); tip.innerHTML = '&nbsp;';
+      // a tap (no drag) opens the travel day
+      if (!moved && e.type === 'pointerup' && which !== 'all') { UI.slideScroll = { id, x: wrap.scrollLeft }; travelDaySheet(m.tds[which].id); }
+    };
+    hd.addEventListener('pointerup', end); hd.addEventListener('pointercancel', end);
+  });
+  body.querySelectorAll('.sl-type').forEach(inp => inp.onchange = () => {
+    const which = inp.dataset.h === 'all' ? 'all' : +inp.dataset.h, from = which === 'all' ? m.range[0] : m.tds[which].start;
+    if (!isDate(inp.value)) return;
+    const k = daysBetween(from, inp.value), [lo, hi] = slideLimits(m, which);
+    if (k < lo || k > hi) { inp.value = from; return toast(`That's past the travel day ${k < lo ? 'before' : 'after'} it. Move that one first, or drag on the strip to see how far it can go.`, true); }
+    if (k) commit(which, k);
+  });
+}
 function tripHtml(id) {
   const t = X().trip[id]; if (!t) return '<div class="empty">This trip was deleted.</div>';
   const legs = (X().legsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1);
@@ -664,12 +805,12 @@ function tripHtml(id) {
     <div class="row wrap" style="gap:8px;margin:12px 0">
       <button class="btn gold" data-click="flyover" data-arg="${esc(id)}">▶ Replay this trip</button>
       <details class="pop" name="tripPop"><summary class="btn">＋ Add</summary><div class="card list">${[['nextStop', '🧳', 'Place'], ['tripRide', '🚌', 'A ride on one day'], ['addPhotos', '📷', 'Photos'], ['newStory', '✎', 'Story'], ['newSummit', '⛰', 'Summit'], ...(hasVoice() ? [['newVoice', '🎙', 'Voice']] : [])].map(popRow).join('')}</div></details>
-      <details class="pop" name="tripPop"><summary class="btn ghost">More</summary><div class="card list">${[['editTrip', '✎', 'Edit trip'], ['dayByDay', '📅', 'Day by day'], ['mapTrip', '🗺', 'Show on the big map'], ...(asksFor(id).length ? [['askTrip', '❓', "What's still missing"]] : []), ['deleteTrip', '🗑', 'Delete trip']].map(popRow).join('')}</div></details></div>
+      <details class="pop" name="tripPop"><summary class="btn ghost">More</summary><div class="card list">${[['editTrip', '✎', 'Edit trip'], ['slideDates', '↔', 'Slide the dates'], ['dayByDay', '📅', 'Day by day'], ['mapTrip', '🗺', 'Show on the big map'], ...(asksFor(id).length ? [['askTrip', '❓', "What's still missing"]] : []), ['deleteTrip', '🗑', 'Delete trip']].map(popRow).join('')}</div></details></div>
     ${clipsHtml(X().clipsByTrip.get(id))}
     ${stories.length ? `<div class="section"><h3>Stories</h3></div>${stories.map(s => storyCard(s)).join('')}` : ''}
     ${photos.length ? `<div class="section"><h3>Photos</h3></div>${photoGrid(photos)}` : ''}
     ${(X().summitsByTrip.get(id) || []).length ? `<div class="section"><h3>Summits (${(X().summitsByTrip.get(id) || []).length})</h3></div><div class="card list">${(X().summitsByTrip.get(id) || []).slice().sort((a, b) => String(a.date) < String(b.date) ? -1 : 1).map(summitRow).join('')}</div>` : ''}
-    <div class="section"><h3>Route</h3><span class="small muted">${legs.length} flights, drives and hikes · ${fmt(nightsN)} nights</span></div>
+    <div class="section"><h3>Route</h3><span class="small muted">${legs.length} flights, drives and hikes · ${fmt(nightsN)} nights${tripRange(id) ? ` · <a href="#" data-click="slideDates" data-arg="${esc(id)}">↔ Slide the dates</a>` : ''}</span></div>
     ${checkCard(id)}
     ${routeHtml(id)}
     ${(() => { const td = travelDays(X().legsByTrip.get(id) || []); return td.length ? `<div class="section"><h3>Travel days</h3><span class="kicker">${td.length}</span></div><div class="card list">${td.map(t => `<div class="item tap" data-click="travelDay" data-arg="${esc(t.id)}"><div class="grow"><div class="t">${tdIcons(t)} ${tdRoute(t)}</div><div class="s">${tdSub(t)}</div></div><b class="mono">${t.hours ? (t.est ? '~' : '') + fmt1(t.hours) + ' h' : ''}</b><span class="icon">›</span></div>`).join('')}</div>` : ''; })()}
@@ -783,6 +924,25 @@ function playTrip(id) {
       ${left.length ? `<p class="small muted">The map will jump ${left.length === 1 ? 'once' : `${left.length} times`} on this trip.</p><div class="card list">${checkRows(id, left)}</div>` : '<p class="small muted">All fixed. The route connects from start to finish.</p>'}`;
   });
 }
+// 🗑 on a route stop: delete its nights right there, no form first (Nate: "all i want to do is delete the location
+// night outside of the trip dates"). When it was the first or last thing in the trip, the trip's dates follow.
+function deleteStop(arg) {
+  const i = arg.lastIndexOf('|'), id = arg.slice(0, i), sid = arg.slice(i + 1), st = D().stays.find(s => s.id === sid); if (!st) return refresh();
+  const n = daysBetween(st.arrive, st.leave);
+  if (!confirm(`Delete ${n === 1 ? 'the night' : `the ${n} nights`} in ${town1(st.place)} from ${niceDate(st.arrive)}?`)) return;
+  submit(async () => {
+    const t = X().trip[id], legs = (X().legsByTrip.get(id) || []), rest = (X().staysByTrip.get(id) || []).filter(s => s.id !== sid);
+    const ds = legs.flatMap(l => [l.date, l.end_date]).concat(rest.flatMap(s => [s.arrive, s.leave]), (X().summitsByTrip.get(id) || []).map(x => x.date)).filter(isDate).sort();
+    await remove('stays', sid);
+    if (t && ds.length) {
+      const rec = Object.assign({}, t); delete rec.created_at;
+      if (st.arrive <= ds[0] && isDate(t.start_date) && t.start_date < ds[0]) rec.start_date = ds[0];
+      if (st.leave >= ds[ds.length - 1] && isDate(t.end_date) && t.end_date > ds[ds.length - 1]) rec.end_date = ds[ds.length - 1];
+      if (rec.start_date !== t.start_date || rec.end_date !== t.end_date) { await save('trips', rec); toast(`Deleted. The trip now runs ${niceDate(rec.start_date)} – ${niceDate(rec.end_date)}`); return refresh(); }
+    }
+    toast('Deleted'); refresh();
+  });
+}
 function routeHtml(id) {
   const { stops, undated, last } = tripStops(id), nights = s => s ? daysBetween(s.arrive, s.leave) : 0;
   const row = x => {
@@ -797,7 +957,7 @@ function routeHtml(id) {
   };
   const stopRow = x => {
     const n = nights(x.stay); return `<div class="stop"><span class="dot">${n ? '🛏' : '○'}</span><div class="grow tap" data-click="dayNight" data-arg="${esc(id + '|' + (x.stay ? x.stay.arrive : x.date))}"><b>${esc(x.place || '?')}</b>
-        <div class="s">${niceDate(x.stay ? x.stay.arrive : x.date) || 'no date'} · ${n ? `${n} night${n === 1 ? '' : 's'}` : 'passed through'}${x.stay && x.stay.in_transit ? ' · layover' : ''}${x.stay && x.stay.confidence && x.stay.confidence !== 'Exact' ? ' · ' + esc(x.stay.confidence.toLowerCase()) : ''}</div></div>${faces(((x.stay || x.leg || {}).ownPeople || []).filter(p => p !== S.focus), 20, 3)}</div>`;
+        <div class="s">${niceDate(x.stay ? x.stay.arrive : x.date) || 'no date'} · ${n ? `${n} night${n === 1 ? '' : 's'}` : 'passed through'}${x.stay && x.stay.in_transit ? ' · layover' : ''}${x.stay && x.stay.confidence && x.stay.confidence !== 'Exact' ? ' · ' + esc(x.stay.confidence.toLowerCase()) : ''}</div></div>${faces(((x.stay || x.leg || {}).ownPeople || []).filter(p => p !== S.focus), 20, 3)}${x.stay ? `<button class="icon small" title="Delete ${n === 1 ? 'this night' : 'these nights'}" data-click="deleteStop" data-arg="${esc(id + '|' + x.stay.id)}">🗑</button>` : ''}</div>`;
   };
   // each travel day gets its own box: every leg and connection to the next place, with the place you stayed after it
   const tds = travelDays(X().legsByTrip.get(id) || []), tdOf = new Map(); tds.forEach(t => t.legs.forEach(l => tdOf.set(l.id, t)));
@@ -1370,7 +1530,7 @@ function tripForm(id, prefill) {
     <form id="tripF">${field({ k: 'name', label: 'Trip name', value: t.name, ph: 'Spring break in Morocco' })}
     ${field({ k: 'place', label: 'Where did you go?', value: t.place, list: 'placesList', hint: isNew ? `The main place this trip was to. It names the trip and sets its pin on the map. ${placeHint}` : placeHint })}
     <div class="two">${field({ k: 'start_date', label: 'Start', type: 'date', value: t.start_date })}${field({ k: 'end_date', label: 'End', type: 'date', value: t.end_date })}</div>
-    ${!isNew && contentRange(id) ? '<p class="tiny muted" style="margin:3px 0 0">These follow the trip\'s flights, drives, nights and summits. Change them here and everything in the trip moves to fit.</p>' : ''}
+    ${!isNew && contentRange(id) ? '<p class="tiny muted" style="margin:3px 0 0">These follow the trip\'s flights, drives, nights and summits. Change them here and everything in the trip moves to fit, or <a href="#" data-click="slideDates" data-arg="' + esc(id) + '">↔ slide the dates on the trip</a> instead.</p>' : ''}
     <div class="two">${field({ k: 'date_confidence', label: 'How sure are you of the dates?', type: 'select', options: SURE, value: t.date_confidence || 'Exact' })}${field({ k: 'trip_type', label: 'What was it for?', type: 'select', options: [''].concat(TRIP_TYPES), value: t.trip_type })}</div>
     ${!isNew ? `${peoplePicker(tripPeople(id))}<p class="small muted" style="margin:4px 0 0">Everyone ticked here is on every flight, drive, night and summit of this trip, unless one of those says otherwise.</p>` : ''}
     ${isNew ? `${peoplePicker(t.people || [S.focus])}<p class="small muted" style="margin:4px 0 0">Only tick who actually went. A trip can be anyone's, it doesn't need ${esc(P0(S.focus).name)}.</p>
@@ -4614,6 +4774,7 @@ const ACTIONS = {
   retellTrip: a => retellTrip(a), travelDay: a => travelDaySheet(a), tdLeg: a => tdLeg(a), insStop: a => insStop(a), tdDelete: a => tdDelete(a), tripRide: a => tripRide(a),
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
+  slideDates: a => { UI.slideScroll = null; slideDates(a); }, deleteStop: a => deleteStop(a), slideNight: a => dayNight(a),
   dayPhotos: a => { const [id, d] = a.split('|'), place = dayPlace(id, d), st = nightStay(id, d); UI.dayScroll = { id, y: $('#sheet .sheet-card').scrollTop };
     pickFiles(true, files => uploadPhotos(files, { trip_id: id, date: d, place, stay_id: st && st.trip_id === id && st.place === place ? st.id : null, people: [] }).then(() => { refresh(); dayByDay(id); })); },
   nextStop: a => nextStop(a), backHome: a => travelBack(a), travelOut: a => travelOut(a),

@@ -507,3 +507,19 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 .map-who label.who-row { margin: 0; padding: 3px 0; min-height: 0; font-weight: 500; color: var(--text); }
 .map-who.side .seg { display: flex; flex-wrap: nowrap; } .map-who.side .seg button { flex: 1; padding: 5px 6px; font-size: 13px; white-space: nowrap; }
 @media (min-width: 900px) { #mapWrap:has(.map-who.side) .road-note { margin-left: 260px; } }
+/* slide the dates: a strip of days with nights as bars and travel days as handles you drag */
+.sl-tip { min-height: 1.4em; font-size: 13px; font-weight: 600; color: var(--accent); margin: 6px 0; }
+.slide-wrap { overflow-x: auto; overflow-y: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); -webkit-overflow-scrolling: touch; }
+.slide { position: relative; }
+.sl-day { position: absolute; top: 0; bottom: 0; width: 34px; text-align: center; font-size: 11px; color: var(--muted); border-left: 1px solid transparent; padding-top: 14px; box-sizing: border-box; display: flex; flex-direction: column; }
+.sl-day.in { background: var(--card); color: var(--text); }
+.sl-day.wk { background-image: linear-gradient(rgba(0,0,0,.03), rgba(0,0,0,.03)); }
+.sl-day b { font-size: 12px; }
+.sl-mon { position: absolute; top: 1px; left: 3px; font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
+.sl-trip { position: absolute; top: 40px; height: 20px; border-radius: 10px; background: var(--gold); color: var(--ink-on-accent); font-size: 11px; font-weight: 700; line-height: 20px; padding: 0 8px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; touch-action: none; user-select: none; }
+.sl-stay { position: absolute; height: 28px; border-radius: 6px; background: var(--accent-soft); border: 1px solid var(--accent); box-sizing: border-box; font-size: 11px; line-height: 26px; padding: 0 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.sl-stay.transit { background: var(--warn-soft); border-color: var(--warn); border-style: dashed; }
+.sl-stay.moved { background: var(--gold-soft); border-color: var(--gold); }
+.sl-td { position: absolute; top: 62px; bottom: 6px; min-width: 26px; border-radius: 13px; background: var(--card); border: 2px solid var(--accent-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-size: 13px; z-index: 2; cursor: ew-resize; touch-action: none; user-select: none; box-shadow: var(--shadow); }
+.sl-td.moved, .sl-td.drag, .sl-trip.drag { outline: 3px solid var(--gold); }
+.sl-type { max-width: 160px; }
