@@ -448,8 +448,10 @@ function fitWorld(places, opts = {}, pts = places) {
   if (e - w < .02 && n - s < .02) return map.setView(b.getCenter(), Math.min(12, opts.maxZoom || 12));
   // a frame later, so a replay's bar along the bottom is drawn by then and nothing is fitted in under it
   requestAnimationFrame(() => {
-    const under = Math.max(0, ...['#replayBar', '#mapWho'].map(q => $(q)).filter(b => b && b.offsetHeight).map(b => b.offsetHeight + 16)), pad = 24;
-    map.fitBounds(b, Object.assign({ paddingTopLeft: [pad, pad], paddingBottomRight: [pad, pad + under], maxZoom: 12 }, opts));
+    // the names list sits along the bottom on a phone but down the left on a wider screen: keep clear of it on that side
+    const who = $('#mapWho'), side = who && who.offsetHeight && who.classList.contains('side') && matchMedia('(min-width: 900px)').matches;
+    const under = Math.max(0, ...['#replayBar', side ? '' : '#mapWho'].filter(Boolean).map(q => $(q)).filter(b => b && b.offsetHeight).map(b => b.offsetHeight + 16)), pad = 24, left = side ? who.offsetWidth + 20 : 0;
+    map.fitBounds(b, Object.assign({ paddingTopLeft: [pad + left, pad], paddingBottomRight: [pad, pad + under], maxZoom: 12 }, opts));
   });
 }
 // (the photo map's pins aren't drawn on the side copies, so it fits its own way)
@@ -3302,7 +3304,7 @@ function pickNames(o) {
     const quick = [['Just ' + firstName(me), [me]], ['All family', [...fam].filter(id => can.has(id))]].concat(groups.map(g => ['👥 ' + String(g.p.name).replace(/\s*\d+$/, ''), g.m]));
     if (!o.need1) quick.push(['Nobody', []]);
     const face = id => `<button type="button" class="who-face${on.includes(id) ? ' on' : ''}" data-pn="${esc(id)}" data-name="${esc(String(P0(id).name || '').toLowerCase())}" aria-pressed="${on.includes(id)}">${avatar(id, 40)}<span>${esc(firstName(id))}</span></button>`;
-    return `<div class="who-sheet pick-names"><div class="who-chips">${quick.map(([l, ids], i) => `<button type="button" class="who-chip" data-pq="${i}" aria-pressed="${same(ids, on)}">${esc(l)}</button>`).join('')}</div>
+    return `<div class="who-sheet pick-names"><div class="who-chips">${quick.map(([l, ids], i) => `<button type="button" class="who-chip" data-pq="${i}" aria-pressed="${i ? ids.length > 0 && ids.every(x => on.includes(x)) : same(ids, on)}">${esc(l)}</button>`).join('')}</div>
       ${o.ids.length > 8 ? `<input id="pnQ" type="search" placeholder="Find someone" autocomplete="off" value="${esc(q.t)}">` : ''}
       ${houses.map((h, i) => { const all = h.ids.every(id => on.includes(id)); return `<div class="who-group"><h4><button type="button" class="pn-house" data-ph="${i}">${esc(h.label || 'Family')} · ${all ? 'turn off' : 'turn all on'}</button></h4><div class="who-grid">${h.ids.map(face).join('')}</div></div>`; }).join('')}
       <p class="small muted" id="pnNone" style="display:none">Nobody by that name.</p>
@@ -3323,7 +3325,11 @@ function pickNames(o) {
       if (e.target.closest('[data-pn-done]')) return closeSheet();
       const on = o.on();
       if (f) { const id = f.dataset.pn; set(on.includes(id) ? on.filter(x => x !== id) : on.concat(id)); }
-      if (k) set(quickIds()[Number(k.dataset.pq)]);
+      if (k) { const i = Number(k.dataset.pq), ids = quickIds()[i];
+        // "Just me" and "Nobody" pick exactly that; a family adds its people, or takes them off when they're all on
+        if (!i || !ids.length) return set(ids);
+        const next = ids.every(x => on.includes(x)) ? on.filter(x => !ids.includes(x)) : uniq(on.concat(ids));
+        set(next.length || !o.need1 ? next : quickIds()[0]); }
       if (h) { const ids = houses[Number(h.dataset.ph)].ids, all = ids.every(id => on.includes(id)); set(all ? on.filter(x => !ids.includes(x)) : uniq(on.concat(ids))); }
     };
   });
@@ -3381,7 +3387,7 @@ function renderWhoBar() {
     <div class="who-go"><button class="btn small gold" data-click="replayMenu">▶ Replay</button><button class="btn small ghost" data-click="onDate" title="Where everyone was on any date">📅 Pick a date</button></div>
     <div class="who-body">
     ${V.many ? `<div class="seg">${[['', 'Together'], ['1', "Everyone's trips"]].map(([v, l]) => `<button class="${V.apart === !!v ? 'on' : ''}" data-apart="${v}">${l}</button>`).join('')}</div>` : ''}
-    ${mapOpts.year === 'All' ? '' : `<div class="small muted">Families as they were in ${esc(mapOpts.year)}</div>`}<div class="who-quick">${quick.map(([l, ids], k) => `<button type="button" class="who-chip" data-quick="${k}" aria-pressed="${same(ids)}">${esc(l)}</button>`).join('')}</div>
+    ${mapOpts.year === 'All' ? '' : `<div class="small muted">Families as they were in ${esc(mapOpts.year)}</div>`}<div class="who-quick">${quick.map(([l, ids], k) => `<button type="button" class="who-chip" data-quick="${k}" aria-pressed="${k ? ids.every(x => on.includes(x)) : same(ids)}">${esc(l)}</button>`).join('')}</div>
     ${total > 10 ? `<input type="search" id="whoQ" placeholder="Find someone" autocomplete="off" value="${esc(whoQ)}">` : ''}
     <div class="who-list">${houses.map((h, k) => { const all = h.ids.every(id => on.includes(id)); return `<div class="who-house"><div class="who-house-h"><span>${esc(h.label)}</span><button type="button" data-house="${k}">${all ? 'none' : 'all'}</button></div>${h.ids.map(box).join('')}</div>`; }).join('')}<p class="small muted who-none" style="display:none">Nobody by that name.</p></div></div>`;
   const filter = () => { const t = whoQ.trim().toLowerCase(); let any = false;
@@ -3391,7 +3397,13 @@ function renderWhoBar() {
   const l2 = bar.querySelector('.who-list'); if (l2) l2.scrollTop = at;
   const q = bar.querySelector('#whoQ'); if (q) { q.oninput = () => { whoQ = q.value; filter(); }; if (typing) { q.focus(); q.setSelectionRange(whoQ.length, whoQ.length); } }
   bar.querySelectorAll('[data-who-box]').forEach(b => b.onchange = () => { if (!toggleWho(b.dataset.whoBox)) { b.checked = true; toast('Turn someone else on first.'); } });
-  bar.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => setWho(quick[Number(b.dataset.quick)][1]));
+  // "Just me" picks only you; a family or side button adds its people, or takes them off again when they're all on
+  bar.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => { const k = Number(b.dataset.quick), ids = quick[k][1];
+    if (!k) return setWho(ids);
+    // turning one off keeps anyone on the other side that's still on (Nate is on both sides)
+    const keep = new Set(sides.filter(([, m], j) => j + 2 !== k && m.every(x => on.includes(x))).flatMap(([, m]) => m));
+    const next = ids.every(x => on.includes(x)) ? on.filter(x => !ids.includes(x) || keep.has(x)) : uniq(on.concat(ids));
+    setWho(next.length ? next : [me]); });
   bar.querySelectorAll('[data-house]').forEach(b => b.onclick = () => { const ids = houses[Number(b.dataset.house)].ids, all = ids.every(id => on.includes(id)), next = all ? on.filter(x => !ids.includes(x)) : uniq(on.concat(ids)); if (!next.length) return toast('Turn someone else on first.'); setWho(next); });
   bar.querySelectorAll('[data-apart]').forEach(b => b.onclick = () => { mapOpts.apart = !!b.dataset.apart; mapOpts.trip = ''; renderMap(true); });
   bar.querySelector('[data-fold]').onclick = () => { whoFolded = !whoFolded; localStorage.setItem('whoFolded', whoFolded ? '1' : '0'); renderWhoBar(); };
