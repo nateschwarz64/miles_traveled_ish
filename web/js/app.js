@@ -6,8 +6,8 @@ const SURE = [['Exact', 'Exact'], ['Estimated', 'Close'], ['Rough guess', 'Only 
 import { seesAll, mayPerson, mayTrip, mayRow, mayDropTrip, NOT_YOURS } from './store.js';
 import { checkTrip } from './check.js';
 import { hereBy, membersAt, familyGroups, familyOn, homesLived, whoGroups, familyMoments } from './store.js';
-import { parseMapsLink, photonHit, photonUrl, directionStops, nameFits, airportsNamed, keyWords, placeWords, sameWord } from './placelink.js';
-import { readStory, fillNights, readWhen, nightsIn, enterInList, isProse, endOf } from './storytext.js';
+import { parseMapsLink, photonHit, photonUrl } from './placelink.js';
+import { HOWS, readDay, fillDates, planTrip, matchOld, worse } from './triptable.js';
 import { tripAsks, personAsks, interviewOrder, readHours } from './interview.js';
 import { pickFacts, ageOn } from './facts.js';
 import * as voice from './voice.js';
@@ -116,7 +116,7 @@ const onTrip = a => !a || mayTrip(firstOf(a)), onPerson = a => mayPerson(a || S.
 const onHome = a => { const h = D().homes.find(x => x.id === a); return !h || mayPerson(h.person_id); };
 const MAY = {
   editTrip: onTrip, nextStop: onTrip, backHome: onTrip, travelOut: onTrip, fillGap: onTrip, joinLeg: onTrip, newLeg: onTrip, newStay: onTrip, newStory: onTrip, newSummit: onTrip, addPhotos: onTrip, dayPhotos: onTrip,
-  dayLeg: onTrip, retellTrip: onTrip, tripRide: onTrip, insStop: onTrip, dayNight: onTrip, dayExtend: onTrip, slideDates: onTrip, deleteStop: a => { const r = D().stays.find(x => x.id === a.slice(a.lastIndexOf('|') + 1)); return !r || mayRow(r); }, slideNight: a => onTrip(a.slice(0, a.lastIndexOf('|'))), askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
+  dayLeg: onTrip, tableTrip: onTrip, tripRide: onTrip, insStop: onTrip, dayNight: onTrip, dayExtend: onTrip, slideDates: onTrip, deleteStop: a => { const r = D().stays.find(x => x.id === a.slice(a.lastIndexOf('|') + 1)); return !r || mayRow(r); }, slideNight: a => onTrip(a.slice(0, a.lastIndexOf('|'))), askTrip: onTrip, fixCheck: a => onTrip(JSON.parse(a)[0]), deleteTrip: a => mayDropTrip(a),
   editLeg: onRow('legs'), tdLeg: onRow('legs'), tdDelete: onRow('legs'), moveLeg: onRow('legs'), deleteLeg: onRow('legs'), editStay: onRow('stays'), deleteStay: onRow('stays'), editStory: onRow('stories'), deleteStory: onRow('stories'),
   editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'), newVoice: a => onTrip(a), deleteClip: a => { const c = D().clips.find(x => x.id === a); return !c || onTrip(c.trip_id); },
   editPerson: a => mayPerson(a) && (!isGroup(a) || isAdmin()), facePhoto: a => mayPerson(a) && (!isGroup(a) || isAdmin()), newHome: onPerson, copyHomes: onPerson, editHome: onHome, deleteHome: onHome, addWish: () => mayPerson(S.focus),
@@ -987,7 +987,7 @@ function routeHtml(id) {
   const home = tripHome(id, last.date);
   return `<div class="card route">${html || '<div class="empty">No stops yet. Add the first place you went.</div>'}
     <div class="row wrap" style="gap:8px;margin-top:10px">${stops.filter(x => x.kind === 'stop').length ? `<button class="btn small" data-click="nextStop" data-arg="${esc(id)}">＋ Another place</button>` : `<button class="btn small" data-click="travelOut" data-arg="${esc(id)}">🛫 Add travel out</button>`}${home && !samePlace(last.place, home) && stops.length > 1 ? `<button class="btn small" data-click="backHome" data-arg="${esc(id)}">🏠 Add travel back</button>` : ''}</div>
-    <p class="tiny muted" style="margin:8px 0 0">Tap a stop to change its nights, or a ✈︎/🚗 line to edit that flight or drive. Or <a href="#" data-click="retellTrip" data-arg="${esc(id)}">✎ edit it as a list of places</a>, the way someone tells it.</p></div>
+    <p class="tiny muted" style="margin:8px 0 0">Tap a stop to change its nights, or a ✈︎/🚗 line to edit that flight or drive. Or <a href="#" data-click="tableTrip" data-arg="${esc(id)}">✎ edit it as a table</a>, one row per place.</p></div>
     ${undated.length ? `<div class="section"><h3>No date yet</h3></div><div class="card list">${undated.map(l => `<div class="item tap" data-click="editLeg" data-arg="${esc(l.id)}"><div class="grow"><div class="t">${legIcon(l)} ${esc(legName(l))}</div></div><span class="icon">✎</span></div>`).join('')}</div>` : ''}`;
 }
 // A trip goes in one travel day at a time. A travel day is everything it took to get to the next place, back to
@@ -4311,291 +4311,285 @@ async function importLegacy(files) {
 // ------------------------------------------------------------------ add menu & actions
 function addMenu() {
   const cur = F().current && mayTrip(F().current.id) ? F().current : null;
-  openSheet('Add', `<div class="list">${[['storyBox', '🗣', 'Tell a trip', 'Type the stops while someone talks, and watch the map'], ['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next place on ' + cur.name, 'Where you went next, and how you got there', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add your travel out and your travel back'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place'], ['photoFolder', '🖼', 'A folder of photos', 'Hundreds at once, sorted into trips by date and GPS']]
+  openSheet('Add', `<div class="list">${[['tripTable', '🗂', 'Trip table', 'One row per place: how they got there, where, and when'], ['imHere', '📍', "I'm here", 'Log tonight from your location'], cur ? ['nextStop', '🧳', 'Next place on ' + cur.name, 'Where you went next, and how you got there', cur.id] : ['newTrip', '🧳', 'Trip', 'Then add your travel out and your travel back'], ['newStory', '✎', 'Story or photos', 'Tie it to a trip, a day or a place'], ['photoFolder', '🖼', 'A folder of photos', 'Hundreds at once, sorted into trips by date and GPS']]
     .map(([c, e, t, s, a]) => `<div class="item tap" data-click="${c}" ${a ? `data-arg="${esc(a)}"` : ''} data-fresh="1"><span style="font-size:24px;width:34px;text-align:center">${e}</span><div class="grow"><div class="t">${esc(t)}</div><div class="s">${s}</div></div></div>`).join('')}</div>
     <div class="row wrap small" style="gap:12px;margin-top:12px">${cur ? '<a href="#" data-click="newTrip" data-fresh="1">+ Another trip</a>' : ''}<a href="#" data-click="newSummit" data-fresh="1">+ Summit</a><a href="#" data-click="newLeg" data-fresh="1">+ Flight or drive</a><a href="#" data-click="newStay" data-fresh="1">+ Night</a><a href="#" data-click="newPerson" data-fresh="1">+ Person</a><a href="#" data-click="newPlace" data-fresh="1">+ Place</a></div>`);
 }
-// ------------------------------------------------------------------ story box
-// A trip told out loud, typed as numbered stops (storytext.js reads them). Every stop is looked up as you type and drawn
-// on the map beside the box. Nothing is saved until "Make the trip"; until then the draft stays in this browser.
-const TOLD_KEY = 'toldTrip', toldNew = () => ({ text: '', when: '', long: '', name: '', from: '', people: [], set: {}, said: '', end: '', keepHome: false });
-let told = null, toldRows = [], toldSeq = 0, toldTimer = 0;
-const toldFound = new Map();
-const keepTold = () => { try { localStorage.setItem(TOLD_KEY, JSON.stringify(told)); } catch (e) {} };
-const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
-// one stop's text → { state: 'ok' | 'guess' | 'vague' | 'none', value, cand, ll, code, options }
-async function findStop(s, near) {
-  const t = s.text.trim(), key = foldText(t) + (s.kind === 'layover' ? '|air' : '');
-  if (s.vague && !X().place[t]) return { state: 'vague' };
-  if (toldFound.has(key)) return toldFound.get(key);
-  const mine = (v, extra) => ({ state: 'ok', value: v, ll: X().ll[v], ...extra });
-  const air = code => { const a = X().airport[code]; return { state: 'ok', value: a.place || a.name, code, ll: parseLL(a.latlong), note: a.name }; };
-  const code = (t.match(s.kind === 'layover' ? /\b[A-Z]{3}\b/ : /^[A-Z]{3}$|\(([A-Z]{3})\)$/) || []).pop() || (t.match(/^[A-Z]{3}$/) || [])[0]; // "JFK", "New York (JFK)"
-  if (code && X().airport[code]) return air(code);
-  // "Denver airport", "Dever airport": an airport we know, by its town or name, a typo forgiven; the nearest of the same name
-  const wantsAir = s.kind === 'layover' || /\bairport\b/i.test(t);
-  if (wantsAir) {
-    const named = airportsNamed(t, D().airports).filter(a => parseLL(a.latlong)).sort((a, b) => near ? hav(near, parseLL(a.latlong)) - hav(near, parseLL(b.latlong)) : 0);
-    if (named.length && (near || named.length === 1)) return air(String(named[0].code).toUpperCase());
-    if (s.kind === 'layover') { const f = findAirport(t); if (f.a) return air(f.code); }
-  }
-  // "Cancun Mexico" is "Cancun, Mexico"
-  const bare = v => foldText(v).replace(/[.,]/g, ' ').replace(/\s+/g, ' ').trim();
-  const lc = bare(t), own = D().places.filter(p => bare(p.place) === lc || foldText(p.place).startsWith(foldText(t) + ',')).map(p => p.place)
-    .sort((a, b) => (near && X().ll[a] && X().ll[b] ? hav(near, X().ll[a]) - hav(near, X().ll[b]) : 0));
-  if (X().place[t]) return mine(t);
-  if (own.length) return mine(own[0], { options: own.slice(1).map(p => ({ place: p, label: 'one of your places' })) });
-  // one of your places with a letter slipped ("Dever" for Denver): a guess, so it's flagged to check
-  const want = keyWords(t), slip = want.length ? D().places.filter(p => X().ll[p.place] && (h => want.every(w => h.some(x => sameWord(w, x))))(placeWords(p.place))).map(p => p.place)
-    .sort((a, b) => (near ? hav(near, X().ll[a]) - hav(near, X().ll[b]) : 0)) : [];
-  if (slip.length) { const out = { state: 'guess', value: slip[0], ll: X().ll[slip[0]], options: slip.slice(1, 6).map(p => ({ place: p, label: 'one of your places' })) }; toldFound.set(key, out); return out; }
-  const hits = await photonSearch(t, near); if (hits === null) return { state: 'none', note: "Couldn't reach the map search" };
-  // the map search forgives too much ("Dever airport" came back as a school in Massachusetts): keep only hits that have
-  // one of the typed words in their name or town, and for an airport, airports first
-  const all = candsFrom(hits, t.split(',')[0]), isAir = c => ['aerodrome', 'airport'].includes(c.hit.addresstype);
-  const fit = all.filter(c => nameFits(t, c.hit.name, c.city)), cands = wantsAir ? fit.filter(isAir).concat(fit.filter(c => !isAir(c))) : fit;
-  const exact = c => bare(c.place) === lc || bare(c.place.split(',')[0]) === bare(t.split(',')[0]), best = cands.find(exact) || cands[0];
-  const out = best ? { state: exact(best) ? 'ok' : 'guess', value: best.place, cand: best, ll: parseLL(best.latlong), options: cands.filter(c => c !== best) }
-    : { state: 'none', note: all.length ? 'Not found. Tap ✎ to pick it' : 'Not found', options: all };
-  toldFound.set(key, out); return out;
+// ------------------------------------------------------------------ trip table
+// A trip as a table, one row per place: how they got there, the place, and the date (triptable.js turns it into
+// flights, drives and nights). Built for typing while someone talks: Enter moves on, a ＋ between any two rows adds a
+// place there, and the arrows or the ⠿ handle move a place. Dates stay in order when places move; blank ones are
+// spread between the known ones and marked Estimated. Nothing is looked up while typing beyond the usual place
+// suggestions: a new place is found when the trip is saved, and you pick the match. The same table edits a trip that's
+// already there, keeping its photos, stories, people and the details on each flight and night.
+// (It replaced Tell a trip, which read typed sentences with Claude. The read-story function and its key are still in
+// Supabase, unused.)
+const TT_KEY = 'tripTable';
+let tt = null, ttSeq = 0;
+const ttRow = (o = {}) => ({ key: ++ttSeq, how: 'Car', place: '', code: null, date: '', over: 0, transit: true, ...o });
+const keepTT = () => { try { localStorage.setItem(TT_KEY, JSON.stringify(tt)); } catch (e) {} };
+const ttWho = () => tt.people.filter(p => !isGroup(p));
+const ttHome = () => { const d = (ttDays().rows[0] || {}).date || S.today; return ttWho().map(p => homeOn(d, p)).find(Boolean) || ''; };
+// every row's date, typed or spread (readDay takes the year from the row above)
+function ttDays() {
+  let after = null; const bad = [];
+  const days = tt.rows.map((r, i) => { if (!String(r.date).trim()) return null; const d = readDay(r.date, after); if (!d) { bad.push(i); return null; } after = d.date; return d; });
+  // an airport typed by its code, flown into or on from, is only passed through unless its dates say otherwise
+  const quick = tt.rows.map((r, i) => { const a = ttKnown(r), nx = tt.rows[i + 1]; return !!(a && a.air && nx && (nx.how === 'Flight' || r.how === 'Flight')); });
+  return Object.assign(fillDates(days, quick, tt.rows.map(r => r.over || 0)), { bad, typed: days });
 }
-const toldWho = () => told.people.filter(p => !isGroup(p));
-const toldHome = d => toldWho().map(p => homeOn(d, p)).find(Boolean) || '';
-const toldHomeless = d => toldWho().filter(p => !homeOn(d, p)); // nobody has said where they lived then
-// after the last stop: home again unless you pick something else, or the story says they moved or it was one way
-const toldEnd = () => told.end || endOf(told.text) || 'home';
-// read the box again: every stop with its place, nights and how they got there
-async function readTold() {
-  if (!told) return;
-  if (isProse(told.text)) { toldSeq++; toldRows = []; return drawTold(); } // sentences: Claude sorts them first, when asked
-  const seq = ++toldSeq, when = readWhen(told.when), startAt = told.from || toldHome((when || {}).date || S.today), long = nightsIn(told.long);
-  const end = toldEnd(), list = readStory(told.text); if (list.length && list[0].kind === 'home') list.shift();
-  if (end !== 'home') while (list.length && list[list.length - 1].kind === 'home') list.pop();
-  // what happens after a one-way trip isn't part of it: a new home, or the next trip
-  const last = list[list.length - 1]; if (end !== 'home' && last && last.nights === null) { last.nights = end === 'moved' ? 0 : 1; last.sure = end === 'moved'; }
-  if (end === 'home' && last && last.kind !== 'home' && startAt) list.push({ text: '', kind: 'home', nights: 0, sure: true, mode: null, vague: false });
-  const spot = v => { const l = X().ll[v] || (pickedPlace(v) || {}).ll; return l ? { state: 'ok', value: v, ll: l, cand: X().place[v] ? null : picked[v] } : null; };
-  let start = startAt ? spot(startAt) || await findStop({ text: startAt, kind: 'stop' }) : null, near = start && start.ll;
-  if (seq !== toldSeq || !told) return;
-  // "1. Denver airport" when they live in Colorado Springs is where they flew out from, not a place they stayed:
-  // they drove there and flew on, unless nights there were said
-  const first = list[0];
-  if (first && first.kind === 'stop' && first.nights === null && near && !(told.set[`${foldText(first.text)}#1`] || {}).value) {
-    const a = await findStop(first, near); if (seq !== toldSeq || !told) return;
-    if (a.code && a.ll && hav(near, a.ll) < 150) list[0] = { ...first, kind: 'layover', nights: 0, sure: true, mode: first.mode || 'Car', out: true };
-  }
-  const stops = fillNights(list, long && long.nights), seen = {}, rows = [];
-  for (const s of stops.filter(x => x.kind !== 'home' || start)) {
-    const k = foldText(s.text) || s.kind, id = `${k}#${seen[k] = (seen[k] || 0) + 1}`, set = told.set[id] || {};
-    const at = s.kind === 'home' ? start || { state: 'none', note: 'Where is home?' } : set.value ? spot(set.value) || { state: 'none' } : await findStop(s, near);
-    if (seq !== toldSeq || !told) return;
-    if (at.ll) near = at.ll;
-    rows.push({ ...s, id, at: { ...at }, nights: set.nights != null ? set.nights : s.nights, guess: set.nights != null ? false : s.guess, how: set.mode || s.mode });
-  }
-  // the list may begin with where they set out from
-  if (start && rows.length > 1 && rows[0].kind === 'stop' && rows[0].at.value && samePlace(rows[0].at.value, start.value)) rows.shift();
-  // somewhere vague ("the mountains"), or not found, sits by the nearest stop that was found until you pick it
-  rows.forEach((x, i) => {
-    // on the way back it's the same place as on the way there
-    const there = x.back && rows.slice(0, i).find(y => y.kind === x.kind && y.text === x.text); if (there && !(told.set[x.id] || {}).value) { x.at = { ...there.at, state: 'ok' }; x.near = there.near; return; }
-    if (x.at.ll || x.kind === 'home') return;
-    const ok = y => y && y.at.ll && !y.near && y.kind === 'stop', by = rows.slice(0, i).reverse().find(ok) || rows.slice(i + 1).find(ok); if (!by) return;
-    const rec = by.at.cand || X().place[by.at.value] || {}, name = `${cap1(x.text)}, ${town1(by.at.value)}`;
-    x.near = by.at.value; Object.assign(x.at, { value: name, ll: by.at.ll, cand: X().place[name] ? null : { place: name, city: rec.city || null, state: rec.state || null, country: rec.country, latlong: by.at.ll.join(', '), parent: by.at.value } });
+// a row's place as it will be saved: one of yours, or an airport by its code
+function ttKnown(r) {
+  const t = r.place.trim(); if (!t) return null;
+  if (X().place[t]) return { place: t, code: r.code && X().airport[r.code] && X().airport[r.code].place === t ? r.code : null };
+  const up = t.toUpperCase(); if (/^[A-Z]{3}$/.test(up) && X().airport[up]) return { place: X().airport[up].place || X().airport[up].name, code: up, air: X().airport[up] };
+  return null;
+}
+// A trip already in the app, as rows. An overnight ride keeps how long it took; a night in transit on the way isn't a
+// row of its own, since saving puts it back. A ride that leaves from somewhere other than where the last one got to
+// gets a row for that place, with no ride into it, so nothing is joined up that wasn't.
+function ttFromTrip(id) {
+  const { stops } = tripStops(id), legs = (X().legsByTrip.get(id) || []).filter(l => isDate(l.date)), over = legs.filter(overnightLeg);
+  const transit = s => s && s.in_transit && over.some(l => samePlace(l.from_place, s.place) && s.arrive >= l.date && s.arrive < l.end_date);
+  const rows = [];
+  stops.forEach(x => {
+    if (x.kind === 'start') return rows.push(ttRow({ how: '', place: x.place || '', code: legs.length && isFlight(legs[0]) ? legs[0].from_airport || null : null, date: x.date || '' }));
+    if (x.kind === 'gap') return rows.push(ttRow({ how: '', place: x.to, date: x.date || '' }));
+    const l = x.leg;
+    if (!l) { if (!transit(x.stay)) rows.push(ttRow({ how: '', place: x.place, date: x.stay ? x.stay.arrive : x.date || '' })); return; }
+    const days = overnightLeg(l) ? daysBetween(l.date, l.end_date) : 0, slept = days && (X().staysByTrip.get(id) || []).some(s => s.in_transit && samePlace(s.place, l.from_place) && s.arrive === l.date);
+    // a ride from the start that took more than a day: the start is the day they set out, the place the day they got there
+    if (days && !slept && rows.length === 1) { rows[0].date = l.date; return rows.push(ttRow({ how: l.mode, place: l.to_place, code: isFlight(l) ? l.to_airport || null : null, date: l.end_date })); }
+    rows.push(ttRow({ how: l.mode, place: l.to_place, code: isFlight(l) ? l.to_airport || null : null, date: l.date, over: days, transit: !!slept }));
   });
-  // how: what was said, else a flight to or from an airport stop or a long way, else a drive
-  let prev = start, prevKind = 'home';
-  rows.forEach(x => { x.mode = x.how || (x.kind === 'layover' || prevKind === 'layover' || (prev && prev.ll && x.at.ll && hav(prev.ll, x.at.ll) > 500) ? 'Flight' : 'Car'); prev = x.at; prevKind = x.kind; });
-  toldRows = rows; toldRows.start = start; toldRows.when = when; toldRows.end = end; drawTold();
+  // dates in the table say the year only when it changes (a short box on a phone); the row above gives it otherwise
+  let y = ''; rows.forEach(r => { if (!isDate(r.date)) return; const yr = r.date.slice(0, 4); r.date = niceDate(r.date, yr !== y); y = yr; });
+  return rows;
 }
-function toldName() {
-  const real = toldRows.filter(x => x.kind === 'stop' && x.at.value), main = real.slice().sort((a, b) => b.nights - a.nights)[0], y = (toldRows.when || {}).date; if (!main) return '';
-  const land = x => (x.at.cand || X().place[x.at.value] || {}).country, all = uniq(real.map(land)), away = all.length === 1 && all[0] !== 'United States' && real.length > 1;
-  if (toldRows.end === 'moved') return `Move to ${town1(real[real.length - 1].at.value)}${y ? ' ' + y.slice(0, 4) : ''}`;
-  return `${away ? all[0] : town1(main.near || main.at.value)}${y ? ' ' + y.slice(0, 4) : ''}`;
-}
-let toldMap = null, toldLayer = null;
-function drawTold() {
-  const box = $('#toldStops'); if (!box) return;
-  const rows = toldRows, start = rows.start, icon = m => ({ Flight: '✈︎', Car: '🚗', Train: '🚆', Bus: '🚌', Boat: '⛴', Hike: '🥾', Overland: '🛻' })[m] || '•';
-  const last = rows[rows.length - 1], end = toldEnd(), more = rows.some(x => x.kind === 'stop' && !x.back) && !rows.some(x => x.back) && end === 'home' && rows.filter(x => x.kind !== 'home').length > 1, flags = rows.filter(x => ['vague', 'none', 'guess'].includes(x.at.state) && x.kind !== 'home').length;
-  const prose = isProse(told.text); $('#toldBack').hidden = !told.said || prose;
-  box.innerHTML = prose ? '<div class="empty">This reads like a story. Claude can sort it into numbered stops, and you can fix them before anything is saved.<br><button type="button" class="btn" data-click="toldSort" style="margin-top:10px">✨ Sort it into stops</button></div>'
-    : !rows.length ? '<div class="empty">Stops show up here as you type.</div>' : rows.map((x, i) => {
-    const st = x.at.state, note = x.kind === 'home' ? (x.at.value ? '' : 'Fill in "Started from"') : x.back && x.near ? 'on the way back' : x.near ? `${st === 'vague' ? 'Which one?' : 'Not found.'} Kept near ${esc(town1(x.near))} for now` : st === 'vague' || st === 'none' ? esc(x.at.note || 'Which one?') : st === 'guess' ? `You typed "${esc(x.text)}"` : x.kind === 'layover' ? 'airport only' : x.back ? 'on the way back' : '';
-    return `<div class="told-stop ${['vague', 'none', 'guess'].includes(st) ? 'ask' : ''}"><select ${i || (start && start.ll) ? '' : 'style="visibility:hidden"'} data-told="mode" data-id="${esc(x.id)}" aria-label="How they got there" title="How they got there">${MODES.map(m => `<option value="${m}" ${m === x.mode ? 'selected' : ''}>${icon(m)} ${m}</option>`).join('')}</select>
-      <div class="grow"><b>${x.kind === 'home' ? '🏠 ' : `${i + 1}. `}${esc(x.kind === 'home' ? town1(x.at.value || 'Home') : x.at.value || cap1(x.text))}</b>${note ? `<div class="s">${note}</div>` : ''}</div>
-      ${x.kind === 'stop' ? `<label class="told-n"><input type="number" min="0" max="400" data-told="nights" data-id="${esc(x.id)}" value="${x.nights}" aria-label="Nights"><span>night${x.nights === 1 ? '' : 's'}${x.guess ? '?' : ''}</span></label>` : ''}
-      ${x.kind === 'home' ? '' : `<button type="button" class="icon small" data-click="toldPick" data-arg="${esc(x.id)}" title="Change the place">✎</button>`}</div>`;
-  }).join('') + (end === 'moved' && last ? '<div class="tiny muted" style="margin-top:8px">📦 Saved as their home from the day they got there.</div>' : '') + (more ? '<button type="button" class="btn small ghost" data-click="toldSame" style="margin-top:8px">↩ They came back the same way</button>' : '');
-  $('#toldNote').textContent = [flags ? `${flags} place${flags === 1 ? '' : 's'} to check. You can also fix ${flags === 1 ? 'it' : 'them'} later.` : '', rows.some(x => x.guess) ? 'Nights with a ? are guesses.' : ''].filter(Boolean).join(' ');
-  const nm = $('#toldName'); if (nm) nm.placeholder = toldName() || 'Named for you';
-  document.querySelectorAll('input[name=toldEnd]').forEach(i => { i.checked = i.value === end; });
-  // home: the one saved for them, or say that there isn't one and offer to keep what's typed
-  const day = (rows.when || readWhen(told.when) || {}).date || S.today, saved = toldHome(day), none = toldHomeless(day), names = list => list.map(p => P0(p).name.split(' ')[0]).join(' and ');
-  $('#toldFrom').placeholder = saved || 'The town they lived in';
-  $('#toldHomeNote').textContent = told.from ? (start && start.ll ? (start.value !== told.from ? `Found: ${start.value}` : '') : 'Not found yet. Try adding the state or country.') : saved ? 'Their saved home. Type another town if they started somewhere else.' : !none.length ? 'Tick who went.' : none.some(p => homesLived(p).length) ? `No home saved for ${names(none)} that far back.` : `No home saved for ${names(none)} yet. Type the town, or leave it blank for now.`;
-  const keep = !!told.from && none.length > 0 && none.length < 7; $('#toldKeep').hidden = !keep; if (keep) $('#toldKeepWho').textContent = `Save it as the home of ${names(none)} from this trip on`;
-  if (!toldMap) return;
-  toldLayer.clearLayers(); const pts = [], near = (ll, to) => to == null ? ll : [ll[0], ll[1] + 360 * Math.round((to - ll[1]) / 360)];
-  let at = start && start.ll, all = []; if (at) { all.push(at); L.marker(at, { icon: L.divIcon({ className: 'told-pin home', html: '🏠', iconSize: [24, 24] }) }).bindTooltip(esc(start.value)).addTo(toldLayer); }
-  rows.forEach((x, i) => {
-    if (!x.at.ll) return; const ll = near(x.at.ll, at && at[1]);
-    if (at) L.polyline([at, ll], { color: x.mode === 'Flight' ? '#c8402f' : '#2a78d6', weight: 3, opacity: .8, dashArray: x.near ? '4 6' : null }).addTo(toldLayer);
-    if (!x.back && x.kind !== 'home') pts.push([ll, i + 1, x]); at = ll; all.push(ll);
-  });
-  pts.forEach(([ll, n, x]) => L.marker(ll, { icon: L.divIcon({ className: 'told-pin' + (x.near ? ' ask' : ''), html: String(n), iconSize: [24, 24] }) }).bindTooltip(esc(x.at.value || x.text)).addTo(toldLayer));
-  if (all.length) toldMap.fitBounds(L.latLngBounds(all).pad(.12), { maxZoom: 8, animate: false });
-}
-function storyBox(pid) {
-  if (!told) { try { told = Object.assign(toldNew(), JSON.parse(localStorage.getItem(TOLD_KEY) || '{}')); } catch (e) { told = toldNew(); } }
-  told.people = told.people.filter(p => X().person[p]); if (!told.people.length) told.people = [S.focus];
-  if (pid && X().person[pid] && !told.text.trim()) Object.assign(told, { people: [pid], from: '' });
-  openSheet(() => told && told.trip && X().trip[told.trip] ? `Edit ${X().trip[told.trip].name} as a list` : 'Tell a trip', () => `${datalists()}<form id="toldF" class="told"><div class="told-l">
-      <label for="toldFrom">🏠 Home</label><input id="toldFrom" list="placesList" value="${esc(told.from)}" autocomplete="off"><div id="toldHomeNote" class="tiny muted" style="margin-top:3px"></div>
-      <label class="told-keep" id="toldKeep" hidden><input type="checkbox" id="toldKeepBox" ${told.keepHome ? 'checked' : ''}><span id="toldKeepWho"></span></label>
-      <div class="told-end" role="radiogroup" aria-label="How the trip ends">${[['home', '🏠 Ends at home'], ['moved', '📦 They moved there'], ['oneway', '→ One way']].map(([v, l]) => `<label><input type="radio" name="toldEnd" value="${v}"><span>${l}</span></label>`).join('')}</div>
-      ${hasVoice() ? `<button type="button" class="btn small ghost" style="margin-top:12px" data-click="newVoice" data-arg="|told">🎙 Record while they talk</button>` : ''}
-      <label for="toldText">Stops, one per line</label><textarea id="toldText" rows="8" placeholder="1. JFK, airport only&#10;2. Jakarta, 3 nights&#10;3. train to Bandung&#10;4. the mountains&#10;5. flew back the same way">${esc(told.text)}</textarea>
-      <div class="tiny muted" style="margin-top:3px">Enter adds the next number. Say "airport only", "3 nights", "by train" or "same way back" and it's understood. A Google Maps route link works too. So do plain sentences.<button type="button" class="btn small ghost" id="toldBack" data-click="toldWords" hidden>Show my own words again</button></div>
-      <div class="two"><div><label for="toldWhen">When</label><input id="toldWhen" value="${esc(told.when)}" placeholder="June 2004, or just 2004" autocomplete="off"></div><div><label for="toldLong">How long (optional)</label><input id="toldLong" value="${esc(told.long)}" placeholder="2 weeks" autocomplete="off"></div></div>
-      <label for="toldName">Trip name (optional)</label><input id="toldName" value="${esc(told.name)}" autocomplete="off">
-      ${peoplePicker(told.people)}</div>
-    <div class="told-r"><div id="toldMap"></div><div id="toldStops"></div><div id="toldNote" class="tiny muted"></div>
-      <div class="row" style="margin-top:12px"><button class="btn grow">${told.trip && X().trip[told.trip] ? 'Save the trip' : 'Make the trip'}</button><button type="button" class="btn ghost" data-click="toldClear">Start over</button></div></div></form>`, body => {
-    const f = body.querySelector('#toldF'), ta = body.querySelector('#toldText');
-    const again = wait => { if (!told) return; keepTold(); clearTimeout(toldTimer); toldTimer = setTimeout(readTold, wait); };
-    ta.addEventListener('focus', () => { if (!ta.value) { ta.value = '1. '; ta.setSelectionRange(3, 3); } });
-    ta.addEventListener('keydown', e => {
-      if (e.key !== 'Enter' || e.shiftKey || e.isComposing || ta.selectionStart !== ta.selectionEnd) return;
-      const n = enterInList(ta.value, ta.selectionStart); if (!n) return;
-      e.preventDefault(); ta.value = n.value; ta.setSelectionRange(n.at, n.at); told.text = ta.value; again(100);
+function tripTable(id, pid) {
+  const t = id && X().trip[id];
+  if (id && !t) return;
+  let saved = null; try { saved = JSON.parse(localStorage.getItem(TT_KEY) || 'null'); } catch (e) {}
+  if (tt && (tt.trip || null) !== (id || null)) {
+    const busy = tt.rows.slice(1).some(r => r.place.trim());
+    if (busy && !confirm(`Put away the ${tt.trip ? 'trip you were changing' : 'new trip you were typing'}? What's typed there will be cleared.`)) return;
+    tt = null;
+  }
+  // a new trip typed earlier comes back; a trip being changed is always read fresh, since it may have changed since
+  if (!tt && !id && saved && !saved.trip && saved.rows && saved.rows.length) { tt = saved; ttSeq = Math.max(0, ...tt.rows.map(r => r.key)); }
+  if (!tt && t) tt = { trip: id, rows: ttFromTrip(id), name: t.name, people: tripPeople(id), auto: false };
+  if (!tt) {
+    tt = { trip: null, rows: [ttRow({ how: '' }), ttRow()], name: '', people: [pid && X().person[pid] ? pid : S.focus], auto: true };
+    tt.rows[0].place = ttHome();
+  } else if (!t && pid && X().person[pid] && !tt.rows.slice(1).some(r => r.place.trim())) { tt.people = [pid]; if (tt.auto) tt.rows[0].place = ttHome(); }
+  tt.people = tt.people.filter(p => X().person[p]);
+  if (tt.rows.length < 2) tt.rows.push(ttRow());
+  keepTT();
+  const undated = t ? (X().legsByTrip.get(id) || []).filter(l => !isDate(l.date)).length : 0;
+  openSheet(() => tt && tt.trip && X().trip[tt.trip] ? `Edit ${X().trip[tt.trip].name}` : 'New trip', () => `${datalists()}<form id="ttF" class="tt" autocomplete="off">
+    <div class="tt-top"><span class="small muted">One row per place: how they got there, the place, and the day they got there. Leave a date blank when nobody's sure.</span>${hasVoice() ? '<button type="button" class="btn small ghost" data-click="newVoice" data-arg="|table">🎙 Record</button>' : ''}</div>
+    <div class="tt-head" aria-hidden="true"><span></span><span>How</span><span>Place</span><span>Date</span><span></span></div>
+    <div id="ttRows">${ttRowsHtml()}</div>
+    <div class="row wrap tt-more"><button type="button" class="btn small ghost" data-tt="same">↩ Came back the same way</button><button type="button" class="btn small ghost" data-tt="home">🏠 Back home</button></div>
+    <div id="ttNote" class="tiny muted"></div>${undated ? `<div class="tiny muted">${undated} ride${undated === 1 ? '' : 's'} with no date ${undated === 1 ? "isn't" : "aren't"} in the table. ${undated === 1 ? 'It stays' : 'They stay'} as ${undated === 1 ? 'it is' : 'they are'}.</div>` : ''}
+    <label for="ttName">Trip name${tt.trip ? '' : ' (optional)'}</label><input id="ttName" value="${esc(tt.name)}">
+    ${peoplePicker(tt.people)}
+    <div class="row" style="margin-top:14px"><button class="btn grow">${tt.trip ? 'Save the trip' : 'Make the trip'}</button><button type="button" class="btn ghost" data-tt="clear">${tt.trip ? 'Undo my changes' : 'Start over'}</button></div></form>`, body => {
+    const f = body.querySelector('#ttF'), box = body.querySelector('#ttRows');
+    const rowOf = el => { const r = el.closest('.tt-row'); return r ? tt.rows.findIndex(x => x.key === +r.dataset.key) : -1; };
+    f.addEventListener('input', e => {
+      if (!tt) return; const k = e.target.dataset.k, i = rowOf(e.target);
+      if (e.target.id === 'ttName') { tt.name = e.target.value.trim(); return keepTT(); }
+      if (i < 0 || !k) return;
+      const r = tt.rows[i]; r[k] = e.target.value;
+      if (k === 'place') { if (!i) tt.auto = false; const a = ttKnown(r); r.code = a ? a.code : null; }
+      keepTT(); ttHints();
     });
-    ta.addEventListener('paste', e => {
-      const stops = directionStops(e.clipboardData && e.clipboardData.getData('text')); if (!stops) return;
-      e.preventDefault(); if (/^\s*(1\.\s*)?$/.test(ta.value)) ta.value = '';
-      const lines = ta.value.split('\n').filter(l => l.trim()); ta.value = lines.concat(stops.map((s, i) => `${lines.length + i + 1}. ${s}`)).join('\n'); told.text = ta.value; again(100);
-    });
-    ta.addEventListener('input', () => { told.text = ta.value; again(600); });
-    ['When', 'Long', 'From', 'Name'].forEach(k => { const el = body.querySelector('#told' + k); el.addEventListener('input', () => { if (told) told[k.toLowerCase()] = el.value.trim(); again(k === 'From' ? 900 : 400); }); el.addEventListener('change', () => { if (told) told[k.toLowerCase()] = el.value.trim(); again(50); }); });
     f.addEventListener('change', e => {
-      if (!told) return;
-      if (e.target.name === 'people') { told.people = [...new Set([...f.querySelectorAll('input[name=people]:checked')].map(i => i.value))]; again(50); }
-      if (e.target.name === 'toldEnd') { told.end = e.target.value; return again(50); }
-      if (e.target.id === 'toldKeepBox') { told.keepHome = e.target.checked; return keepTold(); }
-      const k = e.target.dataset.told; if (!k) return;
-      const s = told.set[e.target.dataset.id] = told.set[e.target.dataset.id] || {}; s[k] = k === 'nights' ? Math.max(0, Math.round(Number(e.target.value) || 0)) : e.target.value; again(50);
+      if (!tt) return;
+      if (e.target.name === 'people') { tt.people = [...new Set([...f.querySelectorAll('input[name=people]:checked')].map(x => x.value))]; if (tt.auto) { tt.rows[0].place = ttHome(); const s = box.querySelector('[data-k=place]'); if (s) s.value = tt.rows[0].place; } keepTT(); return ttHints(); }
+      const i = rowOf(e.target); if (i < 0) return;
+      if (e.target.dataset.k === 'how') { tt.rows[i].how = e.target.value; keepTT(); ttHints(); }
     });
-    f.onsubmit = e => { e.preventDefault(); clearTimeout(toldTimer); submit(saveTold); };
-    toldMap = L.map(body.querySelector('#toldMap'), { zoomControl: false, attributionControl: true }).setView([30, 0], 1); toldLayer = L.featureGroup().addTo(toldMap);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(toldMap);
-    setTimeout(() => { if (toldMap) toldMap.invalidateSize(); readTold(); }, 60); if (!told.text) ta.focus();
+    // a date that was understood is shown back in full, so you can see what it was read as
+    f.addEventListener('focusout', e => {
+      if (!tt || e.target.dataset.k !== 'date') return; const i = rowOf(e.target), r = tt.rows[i]; if (!r) return;
+      const d = ttDays(), got = d.typed[i], above = d.typed.slice(0, i).filter(Boolean).pop();
+      const shown = got && niceDate(got.date, !above || above.date.slice(0, 4) !== got.date.slice(0, 4));
+      if (got && got.sure === 'Exact' && shown !== r.date) { r.date = e.target.value = shown; keepTT(); ttHints(); }
+    });
+    f.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || e.isComposing || !tt) return; const k = e.target.dataset.k, i = rowOf(e.target); if (i < 0 || !k || k === 'how') return;
+      if (dropFor === e.target && dropOn >= 0) return;   // picking a suggestion
+      e.preventDefault(); if (dropFor === e.target) hideDrop();
+      if (k === 'place') return ttFocus(i, 'date');
+      if (i === tt.rows.length - 1) return ttAdd(i); ttFocus(i + 1, 'place');
+    });
+    f.addEventListener('click', e => {
+      const b = e.target.closest('[data-tt]'); if (!b || !tt) return; e.preventDefault();
+      const i = rowOf(b), what = b.dataset.tt;
+      if (what === 'add') return ttAdd(+b.dataset.i);
+      if (what === 'up' || what === 'down') { ttMove(i, i + (what === 'up' ? -1 : 1)); return ttFocusBtn(i + (what === 'up' ? -1 : 1), what); }
+      if (what === 'del') { const r = tt.rows[i]; if (r.place.trim() && !confirm(`Take ${r.place.trim()} out of the trip?`)) return; tt.rows.splice(i, 1); if (tt.rows.length < 2) tt.rows.push(ttRow()); return ttRedraw(); }
+      if (what === 'same' || what === 'home') return ttBack(what === 'same');
+      if (what === 'clear') {
+        if (!confirm(tt.trip ? 'Undo the changes and show the trip as it is saved?' : 'Clear this trip and start over?')) return;
+        const id = tt.trip, ppl = tt.people; tt = null; try { localStorage.removeItem(TT_KEY); } catch (er) {}
+        closeSheet(); tripTable(id, id ? null : ppl.find(p => !isGroup(p)));
+      }
+    });
+    // drag a row by its ⠿ handle (mouse or finger). The table follows the pointer; dates stay where they are.
+    box.addEventListener('pointerdown', e => {
+      const g = e.target.closest('.tt-grip'); if (!g || !tt) return; e.preventDefault();
+      let at = rowOf(g); if (at < 1) return;
+      box.setPointerCapture(e.pointerId); box.classList.add('dragging'); ttMark(at);
+      const move = ev => {
+        const rs = [...box.querySelectorAll('.tt-row')], y = ev.clientY;
+        let to = rs.findIndex(el => { const b = el.getBoundingClientRect(); return y < b.top + b.height / 2; }); if (to < 0) to = rs.length - 1; else if (to > at) to--;
+        to = Math.max(1, Math.min(tt.rows.length - 1, to)); if (to !== at) { ttMove(at, to); at = to; ttMark(at); }
+      };
+      const end = () => { box.removeEventListener('pointermove', move); box.classList.remove('dragging'); ttMark(-1); };
+      box.addEventListener('pointermove', move); box.addEventListener('pointerup', end, { once: true }); box.addEventListener('pointercancel', end, { once: true });
+    });
+    f.onsubmit = e => { e.preventDefault(); submit(saveTT); };
+    ttHints();
+    const first = tt.rows.find((r, i) => i && !r.place.trim()); if (first && !tt.trip) setTimeout(() => ttFocus(tt.rows.indexOf(first), 'place'), 50);
   });
 }
-function toldAdd(line) {
-  const ta = $('#toldText'), lines = ta.value.replace(/\n\s*\d*[.)]?\s*$/, '').split('\n').filter(l => l.trim());
-  ta.value = told.text = lines.concat(`${lines.length + 1}. ${line}`).join('\n'); keepTold(); readTold();
+// on a phone the How box shows only the picture, so the place gets the room
+const howLabel = (m, narrow) => { const h = HOWS.find(x => x[0] === m); return narrow ? h[1] : `${h[1]} ${h[2]}`; };
+function ttRowsHtml() {
+  const n = tt.rows.length, narrow = innerWidth <= 520;
+  return tt.rows.map((r, i) => `<div class="tt-row${i ? '' : ' start'}" data-key="${r.key}">
+      ${i ? '<span class="tt-grip" title="Drag to move" aria-hidden="true">⠿</span>' : '<span></span>'}
+      ${i ? `<select data-k="how" aria-label="How they got there">${r.how ? '' : `<option value="" selected>${narrow ? '—' : '— no ride'}</option>`}${HOWS.map(([m, e, w]) => `<option value="${m}" ${m === r.how ? 'selected' : ''} label="${esc(howLabel(m, narrow))}">${esc(howLabel(m, narrow))}</option>`).join('')}</select>` : `<span class="tt-start">🏁${narrow ? '' : ' Start'}</span>`}
+      <div class="tt-cell"><input data-k="place" list="placesList" value="${esc(r.place)}" placeholder="${i ? 'Where?' : 'Where they set out from'}" aria-label="Place"><div class="tt-hint" data-hint="place"></div></div>
+      <div class="tt-cell"><input data-k="date" value="${esc(r.date)}" placeholder="not sure" aria-label="Date" inputmode="text"><div class="tt-hint" data-hint="date"></div></div>
+      ${i ? `<span class="tt-arrows"><button type="button" class="icon small" data-tt="up" title="Move up" aria-label="Move up" ${i === 1 ? 'disabled' : ''}>↑</button><button type="button" class="icon small" data-tt="down" title="Move down" aria-label="Move down" ${i === n - 1 ? 'disabled' : ''}>↓</button></span>
+      <button type="button" class="icon small tt-x" data-tt="del" title="Take this place out" aria-label="Take this place out">×</button>` : '<span></span><span></span>'}
+    </div><div class="tt-plus"><button type="button" data-tt="add" data-i="${i}" title="Add a place here" aria-label="Add a place ${i === n - 1 ? 'at the end' : 'here'}">＋</button></div>`).join('');
 }
-// plain sentences → numbered stops, by Claude (supabase/functions/read-story). What you typed is kept.
-async function toldSort() {
-  const ta = $('#toldText'), btn = $('[data-click=toldSort]'), text = ta.value.trim(); if (!text || btn.disabled) return;
-  btn.disabled = true; btn.textContent = 'Reading the story…';
-  try {
-    const got = await db.ask('read-story', { text }); if (!told || $('#toldText') !== ta || ta.value.trim() !== text) return;
-    if (!got.lines || !got.lines.length) throw new Error("Claude didn't find any stops in that.");
-    told.said = text; told.set = {}; told.text = ta.value = got.lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
-    if (got.moved) told.end = 'moved';
-    [['When', got.when], ['Long', got.long], ['From', got.from]].forEach(([k, v]) => { const el = $('#told' + k); if (v && el && !el.value.trim()) told[k.toLowerCase()] = el.value = v; });
-    keepTold(); readTold();
-  } catch (e) { toast(e.message); if (btn.isConnected) { btn.disabled = false; btn.textContent = '✨ Sort it into stops'; } }
+function ttRedraw() { const box = $('#ttRows'); if (!box) return; box.innerHTML = ttRowsHtml(); keepTT(); ttHints(); }
+const ttMark = i => document.querySelectorAll('#ttRows .tt-row').forEach((el, k) => el.classList.toggle('lifted', k === i));
+function ttFocus(i, k) { const el = document.querySelectorAll('#ttRows .tt-row')[i]; const inp = el && el.querySelector(`[data-k=${k}]`); if (inp) { inp.focus(); if (inp.select && k === 'date') inp.select(); } }
+function ttFocusBtn(i, what) { const el = document.querySelectorAll('#ttRows .tt-row')[i], b = el && el.querySelector(`[data-tt=${what}]:not([disabled])`); if (b) b.focus(); }
+// a place moves (with how they got there); the dates stay in their rows, so they stay in order
+function ttMove(i, j) {
+  if (i < 1 || j < 1 || j >= tt.rows.length || i === j) return;
+  const dates = tt.rows.map(r => r.date), [r] = tt.rows.splice(i, 1); tt.rows.splice(j, 0, r);
+  tt.rows.forEach((x, k) => { x.date = dates[k]; }); ttRedraw();
 }
-// change where a stop is: the other matches, or the map
-async function toldPick(id) {
-  const x = toldRows.find(y => y.id === id); if (!x) return;
-  const others = (x.at.options || []).slice(0, 6), pick = others.length ? await pickPlace(x.text, others) : null;
-  const set = v => { told.set[id] = Object.assign(told.set[id] || {}, { value: v }); keepTold(); readTold(); };
-  if (pick) { if (!X().place[pick.place]) picked[pick.place] = pick; return set(pick.place); }
-  // the map picker writes into a box, so give it one
-  document.querySelectorAll('#toldF > input').forEach(i => i.remove());
-  const inp = document.createElement('input'); inp.value = x.near || x.at.value || ''; inp.dataset.place = '1'; inp.style.display = 'none'; $('#toldF').appendChild(inp);
-  inp.addEventListener('change', () => { const v = inp.value; inp.remove(); set(v); }); mapPick(null, inp);
+// ＋ under row i: an empty row there, ready to type in. It takes the way of getting there of the row below it.
+function ttAdd(i) {
+  const below = tt.rows[i + 1], above = tt.rows[i];
+  tt.rows.splice(i + 1, 0, ttRow({ how: (below && below.how) || (i && above.how) || 'Car' })); ttRedraw(); ttFocus(i + 1, 'place');
 }
-// the day it can start: the day given, or for "June 2004" or "2004" the nearest one when nobody on it was already away
-function toldStart(when, nights, who, skip) {
-  const busy = d => D().stays.find(s => s.trip_id !== skip && isDate(s.arrive) && isDate(s.leave) && s.arrive < addDays(d, nights) && d < s.leave && who.some(p => has(s, p)));
-  const tries = [0]; for (let k = 1; k <= when.span; k++) { tries.push(k); if (when.span > 30) tries.push(-k); }
-  const ok = tries.map(k => addDays(when.date, k)).find(d => d.slice(0, 4) === when.date.slice(0, 4) && !busy(d)); if (ok) return ok;
-  const s = busy(when.date), who1 = who.find(p => has(s, p)); throw new Error(`${P0(who1).name} was already on ${(X().trip[s.trip_id] || {}).name || s.place} then. Change the date, or who went.`);
+// back the way they came: the places in reverse, each reached the way they left it; or straight home
+function ttBack(same) {
+  const rows = tt.rows.filter(r => r.place.trim()); if (rows.length < 2) return toast('Type where they went first.');
+  const add = same ? rows.slice(0, -1).reverse().map((r, k, all) => ttRow({ how: rows[rows.length - 1 - k].how || 'Car', place: r.place, code: r.code }))
+    : [ttRow({ how: rows[rows.length - 1].how || 'Car', place: rows[0].place, code: rows[0].code })];
+  while (tt.rows.length > 2 && !tt.rows[tt.rows.length - 1].place.trim()) tt.rows.pop();
+  tt.rows.push(...add); ttRedraw();
 }
-async function saveTold() {
-  await readTold();
-  const rows = toldRows, { start, when, end } = rows, who = toldWho();
-  if (isProse(told.text)) throw new Error('Sort the story into stops first, or number them yourself.');
-  if (!rows.some(x => x.kind === 'stop')) throw new Error('Type at least one place they stayed.');
-  if (!who.length) throw new Error('Tick at least one person who went.');
-  if (!when) { $('#toldWhen').focus(); throw new Error('About when was it? Just the year is enough.'); }
-  if (told.from && !(start && start.ll)) { $('#toldFrom').focus(); throw new Error(`Couldn't find "${told.from}". Add the state or country, or clear the home box to save without it.`); }
-  const lost = rows.find(x => !x.at.ll || !x.at.value); if (lost) throw new Error(`Couldn't place "${lost.text || 'home'}". Tap ✎ to pick it on the map.`);
-  const old = told.trip && X().trip[told.trip], nights = sum(rows, x => x.nights), day0 = toldStart(when, Math.max(1, nights), who, old ? old.id : null), tid = old ? old.id : newId();
-  if (old && !confirm(`Save ${old.name} as this list? Its flights, drives and nights are replaced by these. Photos, stories and recordings stay.`)) return;
-  // new places first, the vague ones last because they sit inside a town
-  for (const x of (start ? [{ at: start }] : []).concat(rows.filter(y => !y.near), rows.filter(y => y.near))) { if (x.at.code) await airportPlace(x.at.code); if (x.at.cand && !X().place[x.at.value]) await saveCand(x.at.cand); }
-  const legs = [], stays = []; let d = day0, cur = start, loose = false; const sure = () => when.sure !== 'Exact' ? when.sure : loose ? 'Estimated' : 'Exact';
-  rows.forEach(x => {
-    if (cur && cur.value !== x.at.value) { // with no home known, the trip starts at its first stop
-      const fly = x.mode === 'Flight', same = legs.filter(l => l.date === d).length;
-      legs.push({ id: newId(), trip_id: tid, mode: x.mode, date: d, from_place: cur.value, to_place: x.at.value, from_airport: fly && cur.code || null, to_airport: fly && x.at.code || null, people: [], date_confidence: sure(),
-        miles: Math.round(hav(cur.ll, x.at.ll) * (fly ? 1 : 1.25)), ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}), ...(S.dbVersion >= 20 ? { seq: same + 1 } : {}) });
-    }
-    if (x.guess) loose = true;
-    if (x.nights) {
-      const prev = stays[stays.length - 1], end = addDays(d, x.nights);
-      if (prev && prev.leave === d && prev.place === x.at.value) prev.leave = end; else stays.push({ id: newId(), trip_id: tid, place: x.at.value, arrive: d, leave: end, people: [], confidence: sure() });
-      d = end;
-    }
-    cur = x.at;
+// under each box: what the place is, the date the app filled in, and the nights that come out of the dates
+function ttHints() {
+  const box = $('#ttRows'); if (!box || !tt) return;
+  const d = ttDays(), els = [...box.querySelectorAll('.tt-row')], n = tt.rows.length, filled = d.rows;
+  const arrive = i => filled[i] && (tt.rows[i].over ? addDays(filled[i].date, tt.rows[i].over) : filled[i].date);
+  tt.rows.forEach((r, i) => {
+    const el = els[i]; if (!el) return;
+    const ph = el.querySelector('[data-hint=place]'), dh = el.querySelector('[data-hint=date]'), di = el.querySelector('[data-k=date]'), a = ttKnown(r), t = r.place.trim();
+    ph.textContent = a && a.air ? `✈︎ ${a.air.name || a.code}` : a ? (r.code ? `✈︎ ${r.code}` : '') : t ? (picked[t] ? 'New place, picked' : 'New place: you pick the match when you save') : '';
+    ph.classList.toggle('new', !!t && !a);
+    const f = filled[i], bad = d.bad.includes(i) || d.back === i;
+    di.placeholder = f && f.est ? '~' + niceDate(f.date, filled.some(x => x && x.date.slice(0, 4) !== f.date.slice(0, 4))) : 'not sure';
+    el.classList.toggle('bad', bad);
+    let nights = '';
+    if (bad) nights = d.back === i ? 'Before the date above' : !/\d{4}/.test(r.date) && !d.typed.slice(0, i).some(Boolean) ? 'Add the year' : 'Not a date';
+    else if (!i) nights = f ? 'set out' : '';
+    else if (r.over && f) nights = `🌙 got there ${niceDate(arrive(i), false)}`;
+    if (!bad && i && i < n - 1 && f && filled[i + 1]) { const k = daysBetween(arrive(i), filled[i + 1].date), est = f.est || filled[i + 1].est; if (k >= 0) nights = (nights ? nights + ' · ' : '') + (k ? `${est ? '~' : ''}${k} night${k === 1 ? '' : 's'}` : 'passed through'); }
+    if (!bad && i === n - 1 && i) nights = nights || (f ? 'the end' : '');
+    dh.textContent = nights;
   });
-  const main = rows.filter(x => x.kind === 'stop').sort((a, b) => b.nights - a.nights)[0];
-  const trip = { id: tid, name: told.name || toldName(), place: main.near || main.at.value, start_date: day0, end_date: d, date_confidence: when.sure !== 'Exact' ? when.sure : loose ? 'Estimated' : 'Exact', people: who, groups: told.people.filter(isGroup), notes: `Told as:\n${told.said || told.text.trim()}` };
-  if (old) {
-    // the same trip, told again as a list: keep its name, notes and everything hung on it; only its route is new.
-    // A flight or drive that's still there keeps its flight number, class, cost and notes.
-    const was = (X().legsByTrip.get(tid) || []).slice();
-    legs.forEach(l => { const o = was.find(x => x.mode === l.mode && samePlace(x.from_place, l.from_place) && samePlace(x.to_place, l.to_place)); if (o) ['flight_no', 'class', 'cost', 'notes', 'name', 'from_airport', 'to_airport', 'door_hours'].forEach(k => { if (o[k] != null && o[k] !== '' && l[k] == null) l[k] = o[k]; }); });
-    for (const l of was) await remove('legs', l.id);
-    for (const st of (X().staysByTrip.get(tid) || []).slice()) await remove('stays', st.id);
-    Object.assign(trip, { name: told.name || old.name, notes: old.notes || null, date_confidence: old.date_confidence && when.sure === 'Exact' && !loose ? old.date_confidence : trip.date_confidence });
-    ['trip_type', 'organization', 'status', 'other_cost'].forEach(k => { if (old[k] != null) trip[k] = old[k]; });
+  // back home already: no need for the buttons that add the way back
+  const last = tt.rows[n - 1], home = n > 1 && last.place.trim() && last.place.trim() === tt.rows[0].place.trim(); document.querySelectorAll('.tt-more').forEach(x => { x.hidden = !!home; });
+  const note = $('#ttNote');
+  if (note) note.textContent = d.none ? 'Type at least one date. Just the year is enough.' : filled.some(x => x && x.est) ? 'Dates with ~ are filled in for you, spread between the ones you typed. Type over any of them.' : '';
+  const nm = $('#ttName'); if (nm) nm.placeholder = ttName(d) || 'Named for you';
+}
+function ttName(d) {
+  const f = d.rows, rows = tt.rows, start = rows[0].place.trim();
+  const st = rows.map((r, i) => ({ r, i, k: i && i < rows.length - 1 && f[i] && f[i + 1] ? daysBetween(f[i].date, f[i + 1].date) : 0 })).filter(x => x.i && x.r.place.trim() && x.r.place.trim() !== start && !(ttKnown(x.r) || {}).code);
+  const main = st.slice().sort((a, b) => b.k - a.k)[0]; if (!main) return '';
+  const place = (ttKnown(main.r) || {}).place || main.r.place.trim(), y = (f[0] || {}).date;
+  const lands = uniq(st.filter(x => x.k).map(x => ((X().place[(ttKnown(x.r) || {}).place] || {}).country))), away = lands.length === 1 && lands[0] && lands[0] !== 'United States' && st.filter(x => x.k).length > 1;
+  return `${away ? lands[0] : town1(place)}${y ? ' ' + y.slice(0, 4) : ''}`;
+}
+async function saveTT() {
+  const f = $('#ttF'); if (!tt || !f) return;
+  tt.rows = tt.rows.filter((r, i) => !i || r.place.trim()); if (tt.rows.length < 2) { tt.rows.push(ttRow()); ttRedraw(); ttFocus(1, 'place'); throw new Error('Type at least one place they went.'); }
+  ttRedraw();
+  const who = ttWho(); if (!who.length) throw new Error('Tick at least one person who went.');
+  if (!tt.rows[0].place.trim()) { ttFocus(0, 'place'); throw new Error('Where did they set out from?'); }
+  const d = ttDays();
+  if (d.bad.length) { ttFocus(d.bad[0], 'date'); throw new Error(`"${tt.rows[d.bad[0]].date}" isn't a date I can read. Try Jun 12 2004, 6/12/2004 or just 2004.`); }
+  if (d.none) { ttFocus(0, 'date'); throw new Error('Type at least one date. Just the year is enough.'); }
+  if (d.back != null) { ttFocus(d.back, 'date'); throw new Error(`The date on ${tt.rows[d.back].place.trim()} is before the one above it.`); }
+  // the places: yours, an airport by its code, or a new one looked up now (you pick when there's more than one)
+  const got = [];
+  for (const [i, r] of tt.rows.entries()) {
+    const t = r.place.trim(); let a = ttKnown(r);
+    if (!a && /\bairport\b/i.test(t)) { const fa = findAirport(t.replace(/\bairport\b/i, '').trim()); if (fa.a && fa.code) a = { place: fa.a.place || fa.a.name, code: fa.code }; }
+    if (a && a.code) await airportPlace(a.code);
+    if (!a || !X().place[a.place]) {
+      try { a = { place: await placeFor(a ? a.place : t), code: a ? a.code : null }; } catch (e) { ttFocus(i, 'place'); throw e; }
+      if (!a.place || !X().place[a.place]) { ttFocus(i, 'place'); throw new Error(`Couldn't place "${t}". Pick it from the list as you type, or 📍 on the map.`); }
+    }
+    got.push({ ...a, ll: X().ll[a.place] });
   }
-  await save('trips', trip); await saveMany('legs', legs); if (stays.length) await saveMany('stays', stays);
-  // homes: the one typed here, when they had none, and the new one if they moved
-  const homes = (told.keepHome && told.from && start ? toldHomeless(day0).map(p => ({ person_id: p, from_date: day0, place: start.value })) : [])
-    .concat(end === 'moved' ? who.filter(p => homeOn(d, p) !== cur.value).map(p => ({ person_id: p, from_date: addDays(day0, nights - (rows[rows.length - 1].nights || 0)), place: cur.value })) : []).filter(h => mayPerson(h.person_id)).map(h => ({ id: newId(), ...h }));
-  if (homes.length) await saveMany('homes', homes);
-  if ((take.on || take.file) && !take.trip) Object.assign(take, { trip: tid, who: take.who || who[0] });   // what's being recorded is about this trip
-  told = null; toldRows = []; try { localStorage.removeItem(TOLD_KEY); } catch (e) {}
-  toast(`${old ? 'Saved' : 'Made'} ${trip.name}: ${rides(legs)}${legs.length ? ', ' : ''}${nights} night${nights === 1 ? '' : 's'}`); closeAll(); refresh(); tripDetail(tid); if (!old) askTrip(tid, true);
-}
-// A trip as the list someone would tell it: "1. Fairbanks, 4 nights, drove / 2. Juneau, 25 nights, by boat". Opens the
-// Tell a trip box with it, to change places, add one between two, or drop one, and save it back over the trip.
-const SAY_MODE = { Flight: 'flew', Car: 'drove', Train: 'took a train', Bus: 'took a bus', Boat: 'took a boat', Hike: 'hiked' };
-function tripAsList(id) {
-  const { stops } = tripStops(id), t = X().trip[id] || {}, start = (stops[0] || {}).place || '', home = tripHome(id, t.start_date) || start;
-  const st = stops.filter(x => x.kind === 'stop' && x.place), last = st[st.length - 1], endsHome = last && samePlace(last.place, home);
-  const lines = (endsHome ? st.slice(0, -1) : st).map((x, i, all) => {
-    const n = x.stay ? daysBetween(x.stay.arrive, x.stay.leave) : 0, l = x.leg, nx = (all[i + 1] || last || {}).leg;
-    const air = !n && l && isFlight(l) && nx && isFlight(nx) && l.to_airport;
-    return `${i + 1}. ${l && SAY_MODE[l.mode] ? SAY_MODE[l.mode] + ' to ' : ''}${air ? l.to_airport : x.place}${n ? `, ${n} night${n === 1 ? '' : 's'}` : air ? ', airport only' : ', passed through'}`;
+  const rows = tt.rows.map((r, i) => ({ how: i ? r.how : '', place: got[i].place, code: got[i].code, date: d.rows[i].date, sure: d.rows[i].sure, over: r.over || 0, transit: r.transit !== false }));
+  const plan = planTrip(rows), old = tt.trip && X().trip[tt.trip], tid = old ? old.id : newId();
+  if (!plan.stays.length && !plan.legs.length) throw new Error('Every row is the same place. Add where they went.');
+  // someone on it already slept somewhere else on one of these nights
+  const clash = plan.stays.map(s => D().stays.find(o => o.trip_id !== tid && isDate(o.arrive) && o.arrive < s.leave && s.arrive < o.leave && who.some(p => has(o, p)))).find(Boolean);
+  if (clash && !confirm(`${firstNames(who.filter(p => has(clash, p)))} ${who.filter(p => has(clash, p)).length > 1 ? 'were' : 'was'} already on ${(X().trip[clash.trip_id] || {}).name || clash.place} then (${niceDate(clash.arrive)} – ${niceDate(clash.leave)}). Save anyway?`)) return;
+  const sureAll = rows.reduce((a, r) => worse(a, r.sure), 'Exact'), ll = p => X().ll[p];
+  const est = (l, fly) => ll(l.from) && ll(l.to) ? Math.round(hav(ll(l.from), ll(l.to)) * (fly ? 1 : 1.25)) : null;
+  const oldLegs = old ? (X().legsByTrip.get(tid) || []).filter(l => isDate(l.date)) : [], oldStays = old ? (X().staysByTrip.get(tid) || []).slice() : [];
+  const m = matchOld(plan.legs, plan.stays, oldLegs, oldStays);
+  const copy = o => { const c = Object.assign({}, o, { people: (o.ownPeople || o.people || []).slice() }); delete c.created_at; return c; };
+  const legs = plan.legs.map((l, i) => {
+    const o = m.legs[i], fly = l.mode === 'Flight';
+    const rec = o ? copy(o) : { id: newId(), trip_id: tid, people: [], ...(S.dbVersion >= 18 ? { miles_source: 'estimate' } : {}) };
+    const samePath = o && o.from_place === l.from && o.to_place === l.to;
+    if (l.end_date || 'end_date' in rec) rec.end_date = l.end_date;
+    Object.assign(rec, { mode: l.mode, date: l.date, from_place: l.from, to_place: l.to,
+      from_airport: fly ? (o && o.from_place === l.from && o.from_airport ? o.from_airport : l.from_airport) : null, to_airport: fly ? l.to_airport || (o && o.to_place === l.to ? o.to_airport : null) : null,
+      date_confidence: o && o.date === l.date && o.end_date == l.end_date ? o.date_confidence : l.sure });
+    if (!samePath) { rec.miles = est(l, fly); if (S.dbVersion >= 18) rec.miles_source = 'estimate'; }
+    if (S.dbVersion >= 20) rec.seq = l.seq;
+    return rec;
   });
-  const back = endsHome && last.leg && SAY_MODE[last.leg.mode] ? `\n${lines.length + 1}. ${SAY_MODE[last.leg.mode]} home` : '';
-  return { text: lines.join('\n') + back, from: start, end: endsHome ? 'home' : 'oneway' };
-}
-function retellTrip(id) {
-  const t = X().trip[id]; if (!t) return;
-  if (told && told.text.trim() && told.trip !== id && !confirm('Put away the trip you were telling? It will be cleared.')) return;
-  const a = tripAsList(id);
-  told = Object.assign(toldNew(), { text: a.text, from: a.from, end: a.end, when: t.start_date || '', name: t.name, people: tripPeople(id), trip: id }); keepTold(); toldRows = [];
-  storyBox();
+  const stays = plan.stays.map((s, i) => {
+    const o = m.stays[i], rec = o ? copy(o) : { id: newId(), trip_id: tid, people: [] };
+    Object.assign(rec, { place: s.place, arrive: s.arrive, leave: s.leave, in_transit: o ? !!o.in_transit || s.in_transit : s.in_transit, confidence: o && o.arrive === s.arrive && o.leave === s.leave ? o.confidence : s.sure });
+    return rec;
+  });
+  const main = plan.stays.filter(s => !s.in_transit && s.place !== rows[0].place).sort((a, b) => daysBetween(b.arrive, b.leave) - daysBetween(a.arrive, a.leave))[0] || { place: rows[rows.length - 1].place };
+  const name = tt.name || (old ? old.name : ttName(d)) || town1(main.place);
+  const trip = old ? Object.assign(copy(old), { name, people: who, groups: tt.people.filter(isGroup), date_confidence: sureAll === 'Exact' ? old.date_confidence || 'Exact' : worse(old.date_confidence || 'Exact', sureAll) })
+    : { id: tid, name, place: main.place, start_date: rows[0].date, end_date: rows[rows.length - 1].date, date_confidence: sureAll, people: who, groups: tt.people.filter(isGroup) };
+  await save('trips', trip);
+  const gone = [...oldLegs.filter(o => !m.legs.includes(o)).map(o => ['legs', o.id]), ...oldStays.filter(o => !m.stays.includes(o)).map(o => ['stays', o.id])];
+  for (const [t, id] of gone) await remove(t, id);
+  if (legs.length) await saveMany('legs', legs);
+  if (stays.length) await saveMany('stays', stays);
+  if ((take.on || take.file) && !take.trip) Object.assign(take, { trip: tid, who: take.who || who[0] });   // what's being recorded is about this trip
+  tt = null; try { localStorage.removeItem(TT_KEY); } catch (e) {}
+  const nights = sum(stays, s => daysBetween(s.arrive, s.leave));
+  toast(`${old ? 'Saved' : 'Made'} ${name}: ${rides(legs)}${legs.length ? ', ' : ''}${nights} night${nights === 1 ? '' : 's'}`); closeAll(); refresh(); tripDetail(tid); if (!old) askTrip(tid, true);
 }
 // ------------------------------------------------------------------ voice clips
 // Someone telling a trip in their own voice (voice.js records). Recording goes on while you use the rest of the app,
@@ -4624,10 +4618,10 @@ async function playClip(id) {
   if (!url) { playing.id = null; throw new Error("Couldn't open that recording."); }
   sound.src = url; await sound.play().catch(() => { playing.id = null; throw new Error("This browser can't play that recording."); });
 }
-// arg: "tripId", or "|who" from the story box ("told" = whoever is ticked there) or an interview
+// arg: "tripId", or "|who" from the trip table ("table" = whoever is ticked there) or an interview
 function newVoice(arg) {
   let [trip, who] = String(arg || '').split('|');
-  if (who === 'told') who = told ? told.people.find(p => !isGroup(p)) : '';
+  if (who === 'table') who = tt ? tt.people.find(p => !isGroup(p)) : '';
   if (take.on) return toast('Already recording. Stop that one first.');
   if (take.file) return saveVoice();
   if (trip && !who) who = tripWho(trip).includes(S.focus) ? S.focus : tripWho(trip)[0];
@@ -4759,7 +4753,7 @@ function interviewSheet(id) {
     // day hikes would bury the real trips, and the longest trips have the most to tell
     const open = r.trips.filter(t => !(isDate(t.start_date) && t.start_date > S.today) && (tripDays(t) || 2) > 1).map(t => ({ t, k: asksFor(t.id) })).filter(x => x.k.length).sort((a, b) => b.k.length - a.k.length || (tripDays(b.t) || 0) - (tripDays(a.t) || 0));
     const row = ({ t, k }) => `<div class="item tap" data-click="askTrip" data-arg="${esc(t.id)}"><div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${isDate(t.start_date) ? t.start_date.slice(0, 4) + ' · ' : ''}missing ${esc(k.map(x => NAMES[x]).join(', '))}</div></div><span class="icon">›</span></div>`;
-    return `<div class="row wrap" style="gap:8px"><button class="btn gold" data-click="storyBox" data-arg="${esc(id)}">🗣 Tell a trip</button>${hasVoice() ? `<button class="btn ghost" data-click="newVoice" data-arg="|${esc(id)}">🎙 Record</button>` : ''}${canTalk() ? `<button class="btn ghost" data-click="talkedTo" data-arg="${esc(id)}">${p.talked === S.today ? '✓ Talked today' : 'Mark as talked today'}</button>` : ''}<button class="btn ghost" data-click="person" data-arg="${esc(id)}">Their page</button></div>
+    return `<div class="row wrap" style="gap:8px"><button class="btn gold" data-click="tripTable" data-arg="${esc(id)}">🗂 Trip table</button>${hasVoice() ? `<button class="btn ghost" data-click="newVoice" data-arg="|${esc(id)}">🎙 Record</button>` : ''}${canTalk() ? `<button class="btn ghost" data-click="talkedTo" data-arg="${esc(id)}">${p.talked === S.today ? '✓ Talked today' : 'Mark as talked today'}</button>` : ''}<button class="btn ghost" data-click="person" data-arg="${esc(id)}">Their page</button></div>
       ${canTalk() && p.talked && p.talked !== S.today ? `<p class="small muted" style="margin:8px 0 0">Last talked ${niceDate(p.talked)}.</p>` : ''}
       ${q.length ? `<div class="section"><h3>Ask ${esc(p.name)}</h3></div><div class="card"><ul class="ask-list">${q.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${open.length ? `<div class="section"><h3>About trips already here</h3><span class="kicker">${open.length}</span></div><div class="card list">${open.slice(0, 6).map(row).join('')}</div>${open.length > 6 ? `<details class="card"><summary>${open.length - 6} more</summary><div class="list">${open.slice(6).map(row).join('')}</div></details>` : ''}` : ''}`;
@@ -4770,8 +4764,8 @@ async function confirmDel(table, id, what, cleanup) {
   await submit(async () => { if (cleanup) await cleanup(); await remove(table, id); toast('Deleted'); closeSheet(); refresh(); });
 }
 const ACTIONS = {
-  storyBox: a => storyBox(a), interviews: () => interviewsSheet(), interview: a => interviewSheet(a), askTrip: a => askTrip(a), askTeller: a => { asked.teller = a; showAsk(); }, askType: a => { asked.type = asked.type === a ? '' : a; showAsk(); }, askSkip: a => skipAsk(a), askPhoto: () => askPhoto(), askReplay: () => submit(() => saveAsk(true)),
-  talkedTo: a => submit(async () => { const p = P0(a), on = p.talked === S.today; await save('people', { id: p.id, name: p.name, talked: on ? null : S.today }); toast(on ? 'Unmarked' : `Marked: talked to ${p.name} today`); refresh(); }), toldPick: a => toldPick(a), toldSort: () => toldSort(), toldWords: () => { $('#toldText').value = told.text = told.said; told.said = ''; keepTold(); readTold(); }, toldSame: () => toldAdd('same way back'), toldClear: () => { if (told && told.text.trim() && !confirm('Clear this story?')) return; told = Object.assign(toldNew(), { people: told ? told.people : [], from: told ? told.from : '' }); keepTold(); toldRows = []; closeSheet(); storyBox(); },
+  tripTable: a => tripTable(null, a), tableTrip: a => tripTable(a), interviews: () => interviewsSheet(), interview: a => interviewSheet(a), askTrip: a => askTrip(a), askTeller: a => { asked.teller = a; showAsk(); }, askType: a => { asked.type = asked.type === a ? '' : a; showAsk(); }, askSkip: a => skipAsk(a), askPhoto: () => askPhoto(), askReplay: () => submit(() => saveAsk(true)),
+  talkedTo: a => submit(async () => { const p = P0(a), on = p.talked === S.today; await save('people', { id: p.id, name: p.name, talked: on ? null : S.today }); toast(on ? 'Unmarked' : `Marked: talked to ${p.name} today`); refresh(); }),
   newVoice: a => newVoice(a), startVoice: () => startVoice(), stopVoice: () => { if (voice.live) voice.live.stop(); }, saveVoice: () => saveVoice(), dropVoice: () => dropVoice(), pickVoice: () => pickVoice(), playClip: a => playClip(a).catch(err => toast(err.message, true)),
   deleteClip: a => { const c = D().clips.find(x => x.id === a); confirmDel('clips', a, 'this recording', async () => { stopClip(); await db.removeFile(c.path); }); },
   places: () => placesSheet(), peopleSheet: () => peopleSheet(),
@@ -4781,7 +4775,7 @@ const ACTIONS = {
   go: a => { closeAll(); go(a); }, pickWho, whoSide: a => setSide(a), focus: a => { S.focus = a; closeAll(); go(UI.page); toast(`Viewing ${P0(a).name}'s travels`); },
   trip: a => tripDetail(a), place: a => placeDetail(a), country: a => countryDetail(a), photo: a => photoViewer(a), person: a => personDetail(a), story: a => storyDetail(a),
   more: () => moreSheet(), fixSheet: () => fixSheet(), backupSheet: () => backupSheet(), accountSheet: () => accountSheet(), packingSheet: () => packingSheet(), addMenu: () => addMenu(), photoFolder: () => photoFolder(), imHere: () => { closeAll(); imHere(); },
-  retellTrip: a => retellTrip(a), travelDay: a => travelDaySheet(a), tdLeg: a => tdLeg(a), insStop: a => insStop(a), tdDelete: a => tdDelete(a), tripRide: a => tripRide(a),
+  travelDay: a => travelDaySheet(a), tdLeg: a => tdLeg(a), insStop: a => insStop(a), tdDelete: a => tdDelete(a), tripRide: a => tripRide(a),
   newTrip: () => tripForm(), editTrip: a => tripForm(a), newLeg: a => legForm({ trip: a }), editLeg: a => legForm({ id: a }),
   dayByDay: a => { UI.dayScroll = null; dayByDay(a); },
   slideDates: a => { UI.slideScroll = null; slideDates(a); }, deleteStop: a => deleteStop(a), slideNight: a => dayNight(a),
