@@ -3722,6 +3722,28 @@ document.addEventListener('fullscreenchange', () => {
   if (ours) document.documentElement.requestFullscreen().catch(() => {}); else toggleMapFullscreen(false);
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#mapWrap') && $('#mapWrap').classList.contains('fullscreen')) toggleMapFullscreen(false); });
+// While the map is in full screen or a replay fills the window, ask the browser to keep the screen on, so the
+// computer doesn't dim or start its screen saver mid-show. The browser drops the lock when the tab is hidden, so
+// it's asked for again when the tab comes back.
+let wakeLock = null, wakeAsking = false;
+function wantAwake() {
+  const m = $('#mapWrap'), w = $('#wrapped');
+  return !!((m && m.classList.contains('fullscreen')) || (w && !w.classList.contains('hidden')) || document.fullscreenElement);
+}
+function syncWake() {
+  if (!navigator.wakeLock) return;
+  const want = wantAwake() && document.visibilityState === 'visible';
+  if (want && !wakeLock && !wakeAsking) {
+    wakeAsking = true;
+    navigator.wakeLock.request('screen').then(l => {
+      wakeAsking = false; wakeLock = l; l.addEventListener('release', () => { if (wakeLock === l) wakeLock = null; });
+      if (!wantAwake()) syncWake();
+    }).catch(() => { wakeAsking = false; });
+  } else if (!want && wakeLock) { const l = wakeLock; wakeLock = null; l.release().catch(() => {}); }
+}
+['#mapWrap', '#wrapped'].forEach(sel => { const el = $(sel); if (el) new MutationObserver(syncWake).observe(el, { attributes: true, attributeFilter: ['class'] }); });
+document.addEventListener('fullscreenchange', syncWake);
+document.addEventListener('visibilitychange', syncWake);
 async function drawMap(fit) {
   if (!map) return;
   Object.values(mapLayers).forEach(l => map.removeLayer(l)); mapLayers = {};
