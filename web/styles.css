@@ -546,3 +546,10 @@ input[readonly] { background: var(--line, #eee); cursor: default; }
 .year-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 18px 0 8px; padding-bottom: 4px; border-bottom: 1px solid rgba(0,0,0,.12); }
 .year-head:first-of-type { margin-top: 4px; }
 .year-head h2 { margin: 0; }
+/* places on a trip */
+.trip-places .num-dot { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--ink, #222); display: inline-flex; align-items: center; justify-content: center; font: 700 12px/1 var(--mono, monospace); margin-right: 8px; }
+.trip-places .flagged { background: var(--warn-soft); }
+.trip-places .warn-text { color: var(--warn); }
+.num-pin span { display: flex; width: 20px; height: 20px; border-radius: 50%; background: #fff; border: 2px solid #c8402f; color: #222; font: 700 11px/16px sans-serif; align-items: center; justify-content: center; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+.num-pin { background: none; border: 0; }
+.trip-places-fold > summary { cursor: pointer; list-style: none; } .trip-places-fold > summary::-webkit-details-marker { display: none; }
