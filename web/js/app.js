@@ -121,7 +121,7 @@ const MAY = {
   editSummit: onRow('summits'), deleteSummit: onRow('summits'), deletePhoto: onRow('photos'), newVoice: a => onTrip(a), deleteClip: a => { const c = D().clips.find(x => x.id === a); return !c || onTrip(c.trip_id); },
   editPerson: a => mayPerson(a) && (!isGroup(a) || isAdmin()), facePhoto: a => mayPerson(a) && (!isGroup(a) || isAdmin()), newHome: onPerson, copyHomes: onPerson, editHome: onHome, deleteHome: onHome, addWish: () => mayPerson(S.focus),
   deleteWish: a => mayPerson((D().wishes.find(w => w.id === a) || {}).person_id), shareStays: anAdmin, talkedTo: anAdmin, interviews: anAdmin, interview: anAdmin,
-  newGroup: anAdmin, addMember: anAdmin, deletePerson: anAdmin, saveSides: anAdmin, places: anAdmin, editPlace: anAdmin, mergePlace: anAdmin, deletePlace: anAdmin, placeSpots: anAdmin,
+  newGroup: anAdmin, addMember: anAdmin, deletePerson: anAdmin, saveSides: anAdmin, places: anAdmin, editPlace: anAdmin, mergePlace: anAdmin, ownTown: anAdmin, useOneTown: anAdmin, deletePlace: anAdmin, placeSpots: anAdmin,
   backupSheet: anAdmin, restoreBackup: anAdmin, importLegacy: anAdmin, packingSheet: anAdmin, newPackItem: anAdmin, deletePack: anAdmin,
 };
 const may = (action, arg) => !MAY[action] || MAY[action](arg);
@@ -498,6 +498,7 @@ function tripDetail(id) {
     (X().legsByTrip.get(id) || []).forEach(l => { const [a, b] = legEnds(l); if (a && b) legLine(l, a, b, legStyle(l, { weight: 2.5 })).addTo(g); });
     (X().summitsByTrip.get(id) || []).forEach(x => { const ll = summitLL(x); if (ll) worldPin(c => summitMarker(x, c), ll).addTo(g); });
     (X().staysByTrip.get(id) || []).forEach(s => { const ll = X().ll[s.place]; if (ll) worldPin(c => L.circleMarker(c, { radius: 5 + Math.min(10, Math.sqrt(daysBetween(s.arrive, s.leave)) * 2), color: '#c8402f', fillOpacity: .7 }).bindTooltip(s.place), ll).addTo(g); });
+    tripPlaces(id).forEach((x, i) => { const ll = X().ll[x.place]; if (ll) worldPin(c => L.marker(c, { icon: L.divIcon({ className: 'num-pin', html: `<span>${i + 1}</span>`, iconSize: [20, 20] }) }).bindTooltip(x.place), ll).addTo(g); });
     if (g.getLayers().length) m.fitBounds(g.getBounds().pad(0.2)); else m.setView([30, 0], 1);
     setTimeout(() => m.invalidateSize(), 60);
   });
@@ -812,6 +813,7 @@ function tripHtml(id) {
     <div class="grid" style="margin:10px 0">${statCard(fmt(miles), 'miles')}${statCard(tripDays(t) || '–', 'days')}${statCard(fmt(nightsN), 'nights logged')}${statCard(tripCountries(id).length, 'countries')}
       ${cost ? statCard('$' + fmt(cost), `$${fmt1(miles ? cost / miles : 0)}/mile · $${fmt(nightsN ? cost / nightsN : 0)}/night`) : ''}</div>
     ${t.notes ? `<p class="small muted">${esc(t.notes)}</p>` : ''}
+    ${tripPlacesHtml(id)}
     <div class="row wrap" style="gap:8px;margin:12px 0">
       <button class="btn gold" data-click="flyover" data-arg="${esc(id)}">▶ Replay this trip</button>
       <details class="pop" name="tripPop"><summary class="btn">＋ Add</summary><div class="card list">${[['nextStop', '🧳', 'Place'], ['tripRide', '🚌', 'A ride on one day'], ['addPhotos', '📷', 'Photos'], ['newStory', '✎', 'Story'], ['newSummit', '⛰', 'Summit'], ...(hasVoice() ? [['newVoice', '🎙', 'Voice']] : [])].map(popRow).join('')}</div></details>
@@ -866,6 +868,74 @@ function tripStops(id) {
   // nights with no travel logged into them still show, in date order
   stays.filter(s => !used.has(s.id)).forEach(s => { const k = out.findIndex((x, i) => i && x.date && x.date > s.arrive); out.splice(k < 0 ? out.length : k, 0, { kind: 'stop', place: s.place, stay: s, date: s.arrive }); });
   return { stops: out, undated, last: out.filter(x => x.kind !== 'gap').pop() || {} };
+}
+// ------------------------------------------------------------------ places on a trip
+// Every place a trip touches, in the order you got to it, with what happened there and anything that looks off:
+// a spot saved "inside" a town it's far from, two places that the app counts as one town, or the same town saved twice.
+const FAR_MI = 3;
+const fold = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+// another of your towns that is probably this one under a second spelling (Sevilla and Seville): close together and named alike
+function twinTown(name) {
+  const p = X().place[name], ll = X().ll[name]; if (!p || p.kind === 'spot' || !ll) return null;
+  const a = fold(name.split(',')[0]);
+  const t = D().places.find(q => q.place !== name && q.kind !== 'spot' && q.country === p.country && X().ll[q.place] && hav(ll, X().ll[q.place]) < 2 && fold(q.place.split(',')[0]).slice(0, 4) === a.slice(0, 4));
+  return t ? t.place : null;
+}
+function tripPlaces(id) {
+  const legs = orderLegs(X().legsByTrip.get(id) || []), stays = X().staysByTrip.get(id) || [], seen = new Map();
+  const touch = (pl, d, how) => { if (!pl) return; if (!seen.has(pl)) seen.set(pl, { place: pl, first: d || '9999', nights: 0, nightDays: [], days: new Set() }); const x = seen.get(pl); if (d && d < x.first) x.first = d; if (how === 'pass' && d) x.days.add(d); };
+  legs.forEach(l => { touch(l.from_place, l.date, 'pass'); touch(l.to_place, l.end_date || l.date, 'pass'); });
+  stays.forEach(s => { touch(s.place, s.arrive); const x = seen.get(s.place), n = daysBetween(s.arrive, s.leave); if (!s.in_transit && n > 0) { x.nights += n; x.nightDays.push([s.arrive, s.leave]); } });
+  const list = [...seen.values()].sort((a, b) => a.first < b.first ? -1 : a.first > b.first ? 1 : 0);
+  list.forEach(x => {
+    const p = X().place[x.place] || {}, ll = X().ll[x.place], up = p.kind === 'spot' && p.parent ? p.parent : null, pll = up && X().ll[up];
+    x.flags = [];
+    if (up && ll && pll && hav(ll, pll) > FAR_MI) x.flags.push({ kind: 'far', text: `Saved as a spot inside ${town1(up)}, but its pin is ${fmt(Math.round(hav(ll, pll)))} mi from ${town1(up)}'s pin. The app counts it as ${town1(up)}.` });
+    const same = up ? list.filter(y => y !== x && townOf(y.place) === up && !(X().ll[y.place] && ll && hav(X().ll[y.place], ll) <= FAR_MI)) : [];
+    if (same.length && !x.flags.length) x.flags.push({ kind: 'far', text: `Saved as a spot inside ${town1(up)}, like ${same.map(y => town1(y.place)).join(' and ')}. So the app thinks they're the same place.` });
+    else if (same.length) x.flags[0].text += ` So it thinks ${town1(x.place)} and ${same.map(y => town1(y.place)).join(' and ')} are the same place.`;
+    const tw = twinTown(x.place); if (tw) x.flags.push({ kind: 'twin', other: tw, text: `There's also "${tw}" saved, probably the same town.` });
+    if (!ll) x.flags.push({ kind: 'nopin', text: 'No map spot yet.' });
+  });
+  return list;
+}
+function tripPlacesHtml(id) {
+  const list = tripPlaces(id); if (!list.length) return '';
+  const rng = ds => ds.map(([a, b]) => `${niceDate(a, false)}–${niceDate(b, false)}`).join(', ');
+  const what = x => x.nights ? `🛏 ${x.nights} night${x.nights === 1 ? '' : 's'} · ${rng(x.nightDays)}` : x.days.size ? `passed through ${[...x.days].sort().map(d => niceDate(d, false)).join(' and ')}` : '';
+  const btn = (x, f) => f.kind === 'far' ? `<button type="button" class="btn small" data-click="ownTown" data-arg="${esc(x.place)}">Make it its own town</button>`
+    : f.kind === 'twin' ? `<button type="button" class="btn small" data-click="useOneTown" data-arg="${esc(JSON.stringify([x.place, f.other]))}">Use one</button>`
+    : `<button type="button" class="btn small" data-click="editPlace" data-arg="${esc(x.place)}">Set its spot</button>`;
+  const flagged = list.filter(x => x.flags.length).length, big = list.length > 10;
+  const body = `<div class="card list trip-places">${list.map((x, i) => `<div class="item${x.flags.length ? ' flagged' : ''}"><span class="num-dot">${i + 1}</span><div class="grow tap" data-click="editPlace" data-arg="${esc(x.place)}"><div class="t">${esc(x.place)}${x.flags.length ? ' <span class="chip warn">check</span>' : ''}</div><div class="s">${esc(what(x))}</div>
+      ${x.flags.map(f => `<div class="s warn-text">${esc(f.text)}</div>`).join('')}</div>${x.flags.length ? `<div class="row wrap" style="gap:6px;justify-content:flex-end">${uniq(x.flags.map(f => f.kind)).map(k => btn(x, x.flags.find(f => f.kind === k))).join('')}</div>` : '<span class="icon">›</span>'}</div>`).join('')}</div>`;
+  // a long trip (dozens of places) keeps the list folded unless something needs checking
+  const head = `Places on this trip <span class="kicker">${list.length}</span>${flagged ? ` <span class="chip warn">${flagged} to check</span>` : ''}`;
+  return big ? `<details class="trip-places-fold"${flagged ? ' open' : ''}><summary class="section"><h3>${head}</h3><span class="small muted">tap one to fix its name or pin</span></summary>${body}</details>`
+    : `<div class="section"><h3>${head}</h3><span class="small muted">tap one to fix its name or pin</span></div>${body}`;
+}
+// "Make it its own town": look the town up by the first part of the name (Conil, Cadiz) in the same country, let you
+// pick which one, then move everything at the old spot there. A town you already have is used as it is.
+async function ownTown(name) {
+  const p = X().place[name] || {}, first = name.split(',')[0].trim(), country = p.country || '';
+  let hits = null; try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en&featureType=settlement&q=${encodeURIComponent(first + (country ? ', ' + country : ''))}`); hits = r.ok ? await r.json() : []; } catch (e) { hits = null; }
+  if (hits === null) throw new Error(`Couldn't look up ${first} (are you offline?). Try again, or tap the place and use "Wrong place?".`);
+  const cands = candsFrom(hits, first).filter(c => !c.parent && c.city && (!country || c.country === country));
+  if (!cands.length) throw new Error(`Couldn't find a town called ${first}. Tap the place and use "Wrong place?" to move it to the right one.`);
+  const pick = await pickPlace(first, cands.slice(0, 6)); if (!pick) return null;
+  let to = pick.place;
+  if (to === name) { { const q = Object.assign({}, p, { parent: null, kind: 'town', latlong: pick.latlong, city: pick.city }); delete q.created_at; await save('places', q); }; return to; }
+  if (!X().place[to]) await save('places', { place: to, city: pick.city, state: pick.state, country: pick.country, latlong: pick.latlong, kind: 'town', parent: null });
+  const n = placeUses(name); await mergePlace(name, to); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${to}`);
+  return to;
+}
+// "Use one": two places that are the same town; everything moves to the one you pick and the other goes
+async function useOneTown(a, b) {
+  const opt = pl => ({ place: pl, label: `${placeUses(pl)} thing${placeUses(pl) === 1 ? '' : 's'} use it` });
+  const pick = await pickPlace(`${town1(a)} to keep`, [opt(a), opt(b)]); if (!pick) return null;
+  const keep = pick.place, drop = keep === a ? b : a, n = placeUses(drop);
+  await mergePlace(drop, keep); toast(`Moved ${n} thing${n === 1 ? '' : 's'} to ${keep}`);
+  return keep;
 }
 // ------------------------------------------------------------------ trip check (see check.js)
 // What it found, in words, with one button that fixes it
@@ -4808,6 +4878,7 @@ const ACTIONS = {
   fillGap: a => { const [id, from, to, d] = a.split('|'); nextStop(id, { from, to, date: d || null, nights: 0, title: 'Fill the gap' }); },
   moveLeg: a => submit(() => moveLeg(a)), dayLeg: a => dayLeg(a), dayNight: a => dayNight(a), dayExtend: a => dayExtend(a),
   newStay: a => stayForm({ trip: a }), editStay: a => stayForm({ id: a }), newStory: a => storyForm({ trip: a }), editStory: a => storyForm({ id: a }),
+  ownTown: a => submit(async () => { if (await ownTown(a)) refresh(); }), useOneTown: a => submit(async () => { const [x, y] = JSON.parse(a); if (await useOneTown(x, y)) refresh(); }),
   storyAtPlace: a => storyForm({ prefill: { place: a } }), newPlace: () => placeForm(), mapPick: (a, el) => mapPick(a, el), editPlace: a => placeForm({ id: a }),
   newPerson: () => personForm(), newGroup: () => personForm(null, 'group'), editPerson: a => personForm(a),
   addMember: () => submit(async () => {
